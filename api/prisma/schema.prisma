@@ -1,6 +1,3 @@
-// Modelar o banco é parte do desafio — por isso este arquivo só tem a
-// configuração, sem nenhum model. Pense no que você precisa persistir.
-
 generator client {
   provider = "prisma-client"
   output   = "../src/generated/prisma"
@@ -8,4 +5,163 @@ generator client {
 
 datasource db {
   provider = "postgresql"
+}
+
+enum SupplierCode {
+  A
+  B
+  C
+}
+
+/// Como cada fornecedor terminou numa busca.
+/// EMPTY não é falha: o fornecedor respondeu 200 com lista vazia. Confundir os
+/// dois faz o front avisar "resultado incompleto" quando está completo.
+enum SupplierStatus {
+  OK
+  EMPTY
+  TIMEOUT
+  ERROR
+  RATE_LIMITED
+}
+
+enum SearchStatus {
+  COMPLETE
+  PARTIAL
+  UNAVAILABLE
+}
+
+enum OrderStatus {
+  CONFIRMED
+}
+
+/// Uma execução do POST /search. Serve a dois propósitos: auditoria do que foi
+/// devolvido ao cliente e — via cacheExpiresAt — a própria entrada de cache.
+model Search {
+  id          String @id
+  origin      String @db.VarChar(3)
+  destination String @db.VarChar(3)
+
+  /// Data de calendário, não instante. Guardada como texto ISO exatamente como
+  /// validada: @db.Date viraria meia-noite UTC e voltaria um dia em fuso
+  /// negativo (o nosso). Como texto, a chave de cache é igualdade exata e o
+  /// valor segue direto para o fornecedor.
+  departureDate String @db.VarChar(10)
+
+  status    SearchStatus
+  elapsedMs Int
+
+  /// null = este resultado NÃO é cacheável.
+  /// Só resultado COMPLETE é servido de novo: congelar um parcial por 60s
+  /// esconderia a recuperação do fornecedor e o usuário continuaria vendo
+  /// "B fora do ar" muito depois de ele ter voltado.
+  cacheExpiresAt DateTime?
+
+  createdAt DateTime @default(now())
+
+  quotes       Quote[]
+  supplierRuns SupplierRun[]
+
+  /// Cobre a busca de cache: igualdade nos três primeiros, range no último.
+  @@index([origin, destination, departureDate, cacheExpiresAt])
+}
+
+/// Como cada fornecedor se comportou numa busca. É o que sustenta o "indicando
+/// quais responderam e quais não" do RF1 — inclusive num cache hit, onde
+/// reproduzimos o envelope original em vez de inventar um novo.
+model SupplierRun {
+  id         String         @id
+  searchId   String
+  supplier   SupplierCode
+  status     SupplierStatus
+  httpStatus Int?
+  elapsedMs  Int
+  attempts   Int            @default(1)
+
+  /// Quantos itens vieram no payload e quantos sobreviveram à normalização.
+  /// A diferença é o custo da sujeira do fornecedor C, medido em vez de suposto.
+  itemsRaw  Int @default(0)
+  itemsKept Int @default(0)
+
+  message String?
+
+  search Search @relation(fields: [searchId], references: [id], onDelete: Cascade)
+
+  @@unique([searchId, supplier])
+}
+
+/// Uma oferta normalizada. Persistir em vez de devolver um id sintético resolve
+/// três coisas de uma vez:
+///  1. o mock produz duplicatas (mesma cia, mesmas milhas, taxas diferentes) em
+///     ~4% das respostas — um id derivado de hash dos campos colidiria e o
+///     /orders reservaria a oferta errada. A identidade aqui é a PK.
+///  2. o preço vem do banco no /orders, então o cliente não consegue forjá-lo.
+///  3. as cotações do cache continuam reserváveis, porque são as mesmas linhas.
+model Quote {
+  id       String       @id
+  searchId String
+  supplier SupplierCode
+
+  carrier     String  @db.VarChar(40)
+  /// Código IATA. null quando a companhia não está no catálogo conhecido —
+  /// companhia desconhecida não invalida a oferta, o preço continua real.
+  carrierCode String? @db.VarChar(3)
+
+  miles Int
+
+  /// null = o fornecedor não informou a taxa (a sujeira `null` do fornecedor C,
+  /// que sempre atinge a oferta mais barata). Ver `bookable`.
+  taxesBrl Decimal? @db.Decimal(10, 2)
+  currency String   @default("BRL") @db.VarChar(3)
+
+  /// false quando falta informação para cobrar com segurança.
+  /// A oferta continua APARECENDO na busca — descartá-la seria perder justamente
+  /// a mais barata — mas não pode ser reservada. Mostrar sem vender é a única
+  /// saída honesta: descartar mente por omissão, assumir taxa 0 mente no preço.
+  bookable Boolean @default(true)
+
+  /// Posição no array original do fornecedor. Rastreabilidade e desempate
+  /// determinístico na ordenação.
+  supplierIndex Int
+
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  search Search @relation(fields: [searchId], references: [id], onDelete: Cascade)
+  order  Order?
+
+  @@index([searchId, miles])
+}
+
+model Order {
+  id String @id
+
+  /// ─── O CORAÇÃO DO RF2 ────────────────────────────────────────────────────
+  /// É este índice único, e só ele, que garante "duas requisições simultâneas
+  /// geram uma única reserva". Funciona com N instâncias porque o lock vive no
+  /// Postgres, não no processo Node — um Map em memória falharia aqui.
+  idempotencyKey String @unique
+  /// ─────────────────────────────────────────────────────────────────────────
+
+  /// sha256 do payload canônico. Detecta reuso da mesma chave com corpo
+  /// diferente, que é erro do cliente (409) e não um replay legítimo.
+  requestHash String @db.VarChar(64)
+
+  /// Um assento não se vende duas vezes: duas chaves de idempotência distintas
+  /// sobre a mesma cotação são um conflito, não duas reservas.
+  quoteId String @unique
+
+  passengerName     String  @db.VarChar(120)
+  passengerDocument String? @db.VarChar(40)
+  passengerEmail    String? @db.VarChar(160)
+
+  /// Snapshot do preço no momento da reserva. A resposta de replay precisa ser
+  /// idêntica à original, e derivá-la da linha de Quote acoplaria a resposta a
+  /// um dado que poderia mudar depois.
+  miles    Int
+  taxesBrl Decimal @db.Decimal(10, 2)
+
+  status    OrderStatus @default(CONFIRMED)
+  createdAt DateTime    @default(now())
+
+  quote Quote @relation(fields: [quoteId], references: [id])
 }
