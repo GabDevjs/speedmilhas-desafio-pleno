@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 
 import { HealthController } from './health.controller';
 import { PrismaModule } from './prisma/prisma.module';
+import { SearchModule } from './search/search.module';
 
 /**
  * Um módulo por área do problema:
@@ -16,7 +17,7 @@ import { PrismaModule } from './prisma/prisma.module';
  * um arquivo de reserva.
  */
 @Module({
-  imports: [PrismaModule],
+  imports: [PrismaModule, SearchModule],
   controllers: [HealthController],
   providers: [],
 })
