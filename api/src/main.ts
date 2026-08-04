@@ -6,17 +6,14 @@ import { NestFactory } from '@nestjs/core';
 
 import { AppModule } from './app.module';
 import { env } from './common/config/env';
-import { HttpExceptionFilter } from './common/http/http-exception.filter';
+import { configureApp } from './configure-app';
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule);
 
-  // O `web` roda em outra porta, então precisa de CORS.
-  // `Idempotent-Replay` é exposto para o browser poder distinguir uma reserva nova
-  // de um replay do RF2 — sem isto o header existe mas o fetch não o enxerga.
-  app.enableCors({ exposedHeaders: ['Idempotent-Replay'] });
-
-  app.useGlobalFilters(new HttpExceptionFilter());
+  // CORS e filtro de erro vivem em configure-app.ts para que os testes e2e
+  // subam uma aplicação idêntica a esta. Ver o comentário lá.
+  configureApp(app);
 
   // Sem isto o onModuleDestroy do PrismaService NÃO roda em SIGINT/SIGTERM e o
   // pool do Postgres fica aberto até o processo morrer à força.
