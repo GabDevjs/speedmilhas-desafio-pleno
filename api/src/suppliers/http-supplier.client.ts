@@ -169,7 +169,15 @@ export abstract class HttpSupplierClient implements SupplierClient {
   }
 
   private classifyError(error: unknown, timeoutMs: number): AttemptFailure {
-    const name = error instanceof Error ? error.name : '';
+    // Lemos `name` por duck typing em vez de `instanceof Error`, de propósito.
+    //
+    // `AbortSignal.timeout()` rejeita com um DOMException criado pelo realm do
+    // Node. Sob Jest, o código de teste roda num realm diferente, e `instanceof`
+    // não atravessa realms: o `Error` visível aqui não é o mesmo objeto global
+    // que originou a exceção, então a checagem dá false e TODO timeout seria
+    // classificado como erro genérico. O bug só aparece nos testes, que é o
+    // pior lugar para um bug aparecer.
+    const name = this.readStringProperty(error, 'name');
 
     if (name === 'TimeoutError' || name === 'AbortError') {
       return {
@@ -187,7 +195,17 @@ export abstract class HttpSupplierClient implements SupplierClient {
     return {
       reason: 'error',
       httpStatus: null,
-      message: error instanceof Error ? error.message : 'Falha de rede',
+      message: this.readStringProperty(error, 'message') || 'Falha de rede',
     };
+  }
+
+  private readStringProperty(value: unknown, property: string): string {
+    if (typeof value !== 'object' || value === null || !(property in value)) {
+      return '';
+    }
+
+    const found = (value as Record<string, unknown>)[property];
+
+    return typeof found === 'string' ? found : '';
   }
 }
