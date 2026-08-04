@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 
 import { HealthController } from './health.controller';
+import { OrdersModule } from './orders/orders.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { SearchModule } from './search/search.module';
 
@@ -17,7 +18,7 @@ import { SearchModule } from './search/search.module';
  * um arquivo de reserva.
  */
 @Module({
-  imports: [PrismaModule, SearchModule],
+  imports: [PrismaModule, SearchModule, OrdersModule],
   controllers: [HealthController],
   providers: [],
 })
