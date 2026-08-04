@@ -1,11 +1,26 @@
+import { SearchScreen } from '../components/search-screen';
+
+/**
+ * Continua sendo Server Component: só o pedaço interativo (SearchScreen) vai
+ * para o cliente.
+ *
+ * A busca em si é feita no cliente, chamando a API direto. Server Component não
+ * caberia aqui — POST /search é disparado por interação e tem efeito colateral
+ * (persiste as cotações), e os estados de carregamento incremental são
+ * preocupação de cliente por natureza. Um route handler de proxy só somaria um
+ * salto de rede e distorceria os elapsedMs que a tela mostra.
+ */
 export default function Home() {
   return (
-    <main className="mx-auto max-w-2xl p-8">
-      <h1 className="text-2xl font-semibold">Speed Milhas — Desafio Técnico</h1>
-      <p className="mt-2 text-slate-600">
-        Se você está lendo isto <em>com margem e cor</em>, o front subiu e o Tailwind está
-        funcionando. A tela de busca é sua (RF3).
-      </p>
+    <main className="mx-auto max-w-3xl px-5 py-10">
+      <header className="mb-6">
+        <h1 className="text-2xl font-semibold text-slate-900">Speed Milhas</h1>
+        <p className="mt-1 text-sm text-slate-600">
+          Compare passagens em milhas de três fornecedores em uma busca só.
+        </p>
+      </header>
+
+      <SearchScreen />
     </main>
   );
 }
