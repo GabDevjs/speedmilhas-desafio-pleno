@@ -1,15 +1,23 @@
 import { Module } from '@nestjs/common';
 
+import { HealthController } from './health.controller';
+import { PrismaModule } from './prisma/prisma.module';
+
 /**
- * Este módulo está vazio de propósito.
+ * Um módulo por área do problema:
  *
- * A forma como você organiza o código — em quantos módulos, onde mora a
- * normalização dos fornecedores, onde mora a regra de idempotência — é parte
- * do que está sendo avaliado. Não existe estrutura "certa" esperada aqui.
+ *   PrismaModule    acesso ao banco (@Global — é infraestrutura transversal)
+ *   SuppliersModule tudo que sabe falar com fornecedor externo
+ *   SearchModule    o RF1: orquestrar, normalizar, agregar
+ *   OrdersModule    o RF2: reservar sem duplicar
+ *
+ * O corte é por domínio e não por camada (controllers/, services/) porque o que
+ * varia junto neste desafio é o domínio: mexer no fornecedor C não deveria abrir
+ * um arquivo de reserva.
  */
 @Module({
-  imports: [],
-  controllers: [],
+  imports: [PrismaModule],
+  controllers: [HealthController],
   providers: [],
 })
 export class AppModule {}

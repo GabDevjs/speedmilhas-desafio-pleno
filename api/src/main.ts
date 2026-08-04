@@ -1,24 +1,31 @@
 // Carrega o api/.env. Sem isto, DATABASE_URL e SUPPLIERS_BASE_URL chegam undefined.
-// Se você preferir @nestjs/config, troque — não temos preferência.
 import 'dotenv/config';
 import 'reflect-metadata';
+import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 
 import { AppModule } from './app.module';
+import { env } from './common/config/env';
+import { HttpExceptionFilter } from './common/http/http-exception.filter';
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule);
 
-  // O `web` roda em outra porta, então precisa de CORS. Já vem ligado para você
-  // não perder tempo com isso.
-  app.enableCors();
+  // O `web` roda em outra porta, então precisa de CORS.
+  // `Idempotent-Replay` é exposto para o browser poder distinguir uma reserva nova
+  // de um replay do RF2 — sem isto o header existe mas o fetch não o enxerga.
+  app.enableCors({ exposedHeaders: ['Idempotent-Replay'] });
 
-  // A porta vem de env para ser possível subir duas instâncias em paralelo
-  // (você vai precisar disso no RF2): PORT=3000 e PORT=3010, por exemplo.
-  const port = Number(process.env.PORT ?? 3000);
-  await app.listen(port);
+  app.useGlobalFilters(new HttpExceptionFilter());
 
-  console.log(`[api] ouvindo em http://localhost:${port}`);
+  // Sem isto o onModuleDestroy do PrismaService NÃO roda em SIGINT/SIGTERM e o
+  // pool do Postgres fica aberto até o processo morrer à força.
+  app.enableShutdownHooks();
+
+  // A porta vem de env para ser possível subir duas instâncias em paralelo (RF2).
+  await app.listen(env.PORT);
+
+  new Logger('bootstrap').log(`ouvindo em http://localhost:${env.PORT}`);
 }
 
 void bootstrap();
