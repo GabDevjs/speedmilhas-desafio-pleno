@@ -2,8 +2,10 @@
 
 import { useState } from 'react';
 
-import { AIRPORTS, todayIso } from '../lib/airports';
+import { AIRPORTS } from '../lib/airports';
+import { hojeIso } from '../lib/calendar';
 import type { SearchQuery } from '../lib/types';
+import { DatePicker } from './date-picker';
 
 export function SearchForm({
   onSearch,
@@ -14,20 +16,30 @@ export function SearchForm({
 }) {
   const [origin, setOrigin] = useState('GRU');
   const [destination, setDestination] = useState('GIG');
-  const [date, setDate] = useState(todayIso());
-  const [erro, setErro] = useState<string | null>(null);
+  const [date, setDate] = useState(hojeIso);
+
+  /**
+   * Trocar a origem pode invalidar o destino já escolhido.
+   *
+   * Limpar em vez de "corrigir sozinho": escolher um destino no lugar da
+   * pessoa seria adivinhar. Um campo vazio com o botão desabilitado diz
+   * exatamente o que falta.
+   */
+  function trocarOrigem(nova: string): void {
+    setOrigin(nova);
+
+    if (destination === nova) {
+      setDestination('');
+    }
+  }
 
   function submeter(event: React.FormEvent): void {
     event.preventDefault();
 
-    // Validação antes de qualquer requisição: é a única regra que dá para
-    // conferir sem consultar ninguém, e um 400 aqui seria ida e volta à toa.
-    if (origin === destination) {
-      setErro('Origem e destino devem ser diferentes.');
+    if (!destination) {
       return;
     }
 
-    setErro(null);
     onSearch({ origin, destination, date });
   }
 
@@ -35,56 +47,89 @@ export function SearchForm({
     <form onSubmit={submeter} className="rounded-lg border border-slate-200 bg-white p-4">
       <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto_auto]">
         <Campo rotulo="Origem">
-          <select
-            value={origin}
-            onChange={(event) => setOrigin(event.target.value)}
-            className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-          >
-            {AIRPORTS.map((airport) => (
-              <option key={airport.code} value={airport.code}>
-                {airport.code} — {airport.city}
-              </option>
-            ))}
-          </select>
+          <Seletor value={origin} onChange={trocarOrigem} />
         </Campo>
 
         <Campo rotulo="Destino">
-          <select
+          {/*
+            O destino mostra os oito aeroportos e DESABILITA o que está como
+            origem, em vez de escondê-lo.
+            A lista não muda de tamanho nem de ordem quando a origem troca: o
+            item continua no lugar, apenas cinza. Filtrar faria as opções
+            pularem de posição a cada mudança de origem.
+          */}
+          <Seletor
             value={destination}
-            onChange={(event) => setDestination(event.target.value)}
-            className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-          >
-            {AIRPORTS.map((airport) => (
-              <option key={airport.code} value={airport.code}>
-                {airport.code} — {airport.city}
-              </option>
-            ))}
-          </select>
-        </Campo>
-
-        <Campo rotulo="Data">
-          <input
-            type="date"
-            value={date}
-            min={todayIso()}
-            onChange={(event) => setDate(event.target.value)}
-            className="numeros w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+            onChange={setDestination}
+            placeholder="Selecione o destino"
+            bloqueado={origin}
           />
         </Campo>
+
+        {/* Fora do <Campo>: aquele rótulo é um <label>, e o gatilho do seletor
+            de data é um <button>. Botão dentro de label reage ao clique no
+            texto do rótulo — o popover abriria sozinho. Aqui o vínculo é feito
+            por aria-labelledby. */}
+        <div>
+          <span
+            id="rotulo-data"
+            className="mb-1 block text-xs font-medium text-slate-600"
+          >
+            Data
+          </span>
+
+          <DatePicker
+            value={date}
+            min={hojeIso()}
+            onChange={setDate}
+            rotuladoPor="rotulo-data"
+          />
+        </div>
 
         <div className="flex items-end">
           <button
             type="submit"
-            disabled={loading}
-            className="h-[38px] w-full rounded-md bg-brand-600 px-5 text-sm font-medium text-white hover:bg-brand-700 disabled:opacity-50 sm:w-auto"
+            disabled={loading || !destination}
+            className="h-[38px] w-full whitespace-nowrap rounded-md bg-brand-600 px-5 text-sm font-medium text-white transition-colors hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
           >
-            {loading ? 'Buscando…' : 'Buscar'}
+            {loading ? 'Buscando…' : 'Buscar passagens'}
           </button>
         </div>
       </div>
-
-      {erro && <p className="mt-2 text-sm text-red-600">{erro}</p>}
     </form>
+  );
+}
+
+function Seletor({
+  value,
+  onChange,
+  placeholder,
+  bloqueado,
+}: {
+  value: string;
+  onChange: (code: string) => void;
+  placeholder?: string;
+  /** Código que aparece na lista mas não pode ser escolhido. */
+  bloqueado?: string;
+}) {
+  return (
+    <select
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      className="h-[38px] w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 transition-colors hover:border-slate-400 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-100"
+    >
+      {placeholder && <option value="">{placeholder}</option>}
+
+      {AIRPORTS.map((airport) => (
+        <option
+          key={airport.code}
+          value={airport.code}
+          disabled={airport.code === bloqueado}
+        >
+          {airport.code} — {airport.name}
+        </option>
+      ))}
+    </select>
   );
 }
 

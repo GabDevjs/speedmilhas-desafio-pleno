@@ -1,31 +1,30 @@
 /**
- * Os oito aeroportos atendidos pelos fornecedores.
+ * Os oito aeroportos que os fornecedores atendem.
  *
  * Como <select>, entrada inválida deixa de ser possível — o usuário não toma
  * um 400 por digitar "SAO". A API valida de novo, claro: o front é conveniência,
  * não a fronteira de confiança.
+ *
+ * Dois rótulos por aeroporto, porque são dois usos diferentes:
+ *
+ *   `name` — no seletor, junto do código: "São Paulo — Guarulhos". Quem escolhe
+ *            precisa saber DE QUAL aeroporto se trata.
+ *   `city` — na prosa dos resultados: "8 opções de São Paulo para o Rio". Ali o
+ *            terminal é ruído; a frase é sobre a viagem, não sobre a pista.
  */
 export const AIRPORTS = [
-  { code: 'GRU', city: 'São Paulo', airport: 'Guarulhos' },
-  { code: 'GIG', city: 'Rio de Janeiro', airport: 'Galeão' },
-  { code: 'BSB', city: 'Brasília', airport: 'Juscelino Kubitschek' },
-  { code: 'SSA', city: 'Salvador', airport: 'Deputado Luís Eduardo Magalhães' },
-  { code: 'REC', city: 'Recife', airport: 'Guararapes' },
-  { code: 'POA', city: 'Porto Alegre', airport: 'Salgado Filho' },
-  { code: 'CNF', city: 'Belo Horizonte', airport: 'Confins' },
-  { code: 'FOR', city: 'Fortaleza', airport: 'Pinto Martins' },
+  { code: 'GRU', city: 'São Paulo', name: 'São Paulo — Guarulhos' },
+  { code: 'GIG', city: 'Rio de Janeiro', name: 'Rio de Janeiro — Galeão' },
+  { code: 'BSB', city: 'Brasília', name: 'Brasília' },
+  { code: 'SSA', city: 'Salvador', name: 'Salvador' },
+  { code: 'REC', city: 'Recife', name: 'Recife' },
+  { code: 'POA', city: 'Porto Alegre', name: 'Porto Alegre' },
+  { code: 'CNF', city: 'Belo Horizonte', name: 'Belo Horizonte — Confins' },
+  { code: 'FOR', city: 'Fortaleza', name: 'Fortaleza' },
 ] as const;
 
 export function cityOf(code: string): string {
   return AIRPORTS.find((airport) => airport.code === code)?.city ?? code;
-}
-
-/** Hoje em ISO local — usar UTC adiantaria a virada do dia em fuso negativo. */
-export function todayIso(): string {
-  const now = new Date();
-  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
-
-  return local.toISOString().slice(0, 10);
 }
 
 export function formatDate(iso: string): string {
