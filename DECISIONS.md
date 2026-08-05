@@ -181,9 +181,11 @@ Cortes conscientes, seguindo a orientação do enunciado de que priorizar conta 
   JSON com um logger próprio.
 - **Expurgo das buscas antigas.** Em produção seria um job diário apagando `Search` além do
   TTL, ou particionamento por data.
-- **Reserva pela tela.** O `POST /orders` funciona e está testado, mas o botão não foi ligado
-  no front — o RF3 pede a tela de busca, e preferi investir o tempo nos estados de resultado
-  parcial, que é o que a pergunta do enunciado enfatiza.
+- **Assento bloqueado durante a reserva.** Hoje a cotação só fica indisponível quando a reserva
+  commita; entre a escolha e o `POST /orders` ela segue reservável por outra pessoa, que recebe
+  409 `QUOTE_ALREADY_BOOKED`. Perder a corrida no fim é pior do que não poder entrar nela, mas
+  resolver exigiria estado de "em reserva" com expiração — outra máquina de estados inteira. Com
+  6 fornecedores reais e não um mock, seria a próxima coisa que eu faria.
 - **`strict: true` no tsconfig da API.** Deixei como veio. Ligar mexeria em configuração que o
   enunciado não pediu e arriscaria brigar com o client gerado do Prisma; escrevi tipos
   explícitos no código novo em vez disso.

@@ -94,6 +94,7 @@ curl -X POST http://localhost:4000/admin/reset
 | `api/src/orders/orders.service.ts` | idempotência: INSERT-primeiro + P2002 tratado |
 | `api/prisma/schema.prisma` | `idempotencyKey @unique` — a garantia inteira do RF2 |
 | `web/components/search-screen.tsx` | os estados de UI, incluindo os três "além de loading/erro/sucesso" |
+| `web/components/booking-dialog.tsx` | o `idempotencyKey` pelo lado do cliente — quando reusar e quando trocar |
 
 ## Endpoints
 
@@ -114,6 +115,37 @@ sabendo *quem* falhou.
                   "message": "Não respondeu em 4500ms" }]
 }
 ```
+
+O `/orders` recebe `{ quoteId, passageiro, idempotencyKey }` e responde **201 nos dois
+caminhos** — criação e repetição — porque status faz parte da resposta e o requisito é que as
+duas requisições concorrentes recebam a mesma. A distinção vai no header `Idempotent-Replay`.
+Os quatro erros possíveis têm `code` estável: `QUOTE_NOT_FOUND` (404), `QUOTE_EXPIRED` (410),
+`QUOTE_NOT_BOOKABLE` (422), `QUOTE_ALREADY_BOOKED` e `IDEMPOTENCY_KEY_CONFLICT` (409).
+
+## O fluxo na tela
+
+```
+origem + destino + data  →  POST /search  →  lista (completa ou parcial)
+                                                      ↓
+                                          escolher uma oferta
+                                                      ↓
+                                        dados do passageiro
+                                                      ↓
+                                              POST /orders
+```
+
+Reservar só existe a partir de um resultado: a oferta selecionada **é** o estado de abertura do
+diálogo, então não há caminho para o `/orders` sem uma busca antes.
+
+A chave de idempotência é criada uma vez por tentativa e reenviada em toda repetição do mesmo
+pedido — dois cliques ou duas instâncias produzem uma reserva só. O detalhe que não é óbvio:
+ela é indexada por uma **assinatura do payload**. Se a pessoa corrigir o nome depois de uma
+falha e reenviar, o pedido deixou de ser o mesmo e reusar a chave renderia 409
+`IDEMPOTENCY_KEY_CONFLICT` — com razão. Mesmo pedido reusa a chave; pedido alterado ganha uma
+nova. Quando a API reconhece a repetição, a tela diz isso em vez de esconder:
+
+> *Reconhecemos esta requisição como repetição da anterior e devolvemos a reserva original.
+> Nenhuma reserva nova foi criada.*
 
 ## Uma dependência foi adicionada
 
