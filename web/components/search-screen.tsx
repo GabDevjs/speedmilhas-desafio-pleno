@@ -4,7 +4,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { ApiError, search, secondsSince } from '../lib/api';
 import { cityOf, formatDate } from '../lib/airports';
-import type { SearchQuery, SearchUiState } from '../lib/types';
+import type { Quote, SearchQuery, SearchUiState } from '../lib/types';
+import { BookingDialog } from './booking-dialog';
 import { QuoteCard } from './quote-card';
 import { SearchForm } from './search-form';
 import {
@@ -19,6 +20,13 @@ import { PartialBanner, SupplierChips } from './supplier-status';
 export function SearchScreen() {
   const [state, setState] = useState<SearchUiState>({ kind: 'idle' });
   const [segundos, setSegundos] = useState(0);
+
+  // O fluxo é sempre busca → escolha → reserva: a oferta selecionada É o estado
+  // de abertura do diálogo, então não existe reservar sem ter buscado antes.
+  const [reservando, setReservando] = useState<Quote | null>(null);
+  // Sobrevive a uma nova busca de propósito: num acerto de cache os ids das
+  // cotações são os mesmos, e o card precisa continuar dizendo "Reservada".
+  const [reservadas, setReservadas] = useState<Set<string>>(() => new Set());
 
   // Guarda a última busca para o botão "tentar de novo" não precisar do form.
   const ultimaQuery = useRef<SearchQuery | null>(null);
@@ -90,7 +98,22 @@ export function SearchScreen() {
       {state.kind === 'unavailable' && (
         <UnavailableState result={state.result} onRetry={repetir} loading={carregando} />
       )}
-      {state.kind === 'ready' && <Resultado result={state.result} onRetry={repetir} />}
+      {state.kind === 'ready' && (
+        <Resultado
+          result={state.result}
+          onRetry={repetir}
+          reservadas={reservadas}
+          onReservar={setReservando}
+        />
+      )}
+
+      <BookingDialog
+        quote={reservando}
+        onFechar={() => setReservando(null)}
+        onReservada={(quoteId) =>
+          setReservadas((anteriores) => new Set(anteriores).add(quoteId))
+        }
+      />
     </div>
   );
 }
@@ -109,9 +132,13 @@ export function SearchScreen() {
 function Resultado({
   result,
   onRetry,
+  reservadas,
+  onReservar,
 }: {
   result: import('../lib/types').SearchResponse;
   onRetry: () => void;
+  reservadas: Set<string>;
+  onReservar: (quote: Quote) => void;
 }) {
   if (result.quotes.length === 0) {
     return <EmptyResult result={result} />;
@@ -162,6 +189,8 @@ function Resultado({
             // A lista já vem ordenada da API; o primeiro é o mais barato.
             // Não reordenamos no cliente para não divergir do backend.
             melhorPreco={indice === 0}
+            reservada={reservadas.has(quote.id)}
+            onReservar={onReservar}
           />
         ))}
       </ul>

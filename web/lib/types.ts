@@ -53,6 +53,36 @@ export interface SearchQuery {
   date: string;
 }
 
+export interface Passageiro {
+  nome: string;
+  documento: string;
+}
+
+export interface CreateOrderRequest {
+  quoteId: string;
+  passageiro: Passageiro;
+  /**
+   * Gerada UMA vez por tentativa de reserva e reenviada em cada repetição.
+   * É ela que faz dois cliques (ou duas instâncias) resultarem numa reserva só.
+   */
+  idempotencyKey: string;
+}
+
+export interface OrderResponse {
+  id: string;
+  status: string;
+  idempotencyKey: string;
+  createdAt: string;
+  passageiro: { nome: string; documento: string | null; email: string | null };
+  quote: {
+    id: string;
+    supplier: SupplierCode;
+    carrier: string;
+    carrierCode: string | null;
+  };
+  total: { miles: number; taxesBrl: number; currency: string };
+}
+
 /**
  * OS ESTADOS DA TELA.
  *

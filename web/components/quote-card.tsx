@@ -8,7 +8,17 @@ import type { Quote } from '../lib/types';
  * comparação. Tudo o mais — companhia, taxa, fornecedor — é contexto de apoio,
  * em tamanho e peso menores.
  */
-export function QuoteCard({ quote, melhorPreco }: { quote: Quote; melhorPreco: boolean }) {
+export function QuoteCard({
+  quote,
+  melhorPreco,
+  reservada,
+  onReservar,
+}: {
+  quote: Quote;
+  melhorPreco: boolean;
+  reservada: boolean;
+  onReservar: (quote: Quote) => void;
+}) {
   return (
     <li
       className={`rounded-lg border bg-white p-4 transition-shadow hover:shadow-sm ${
@@ -55,12 +65,26 @@ export function QuoteCard({ quote, melhorPreco }: { quote: Quote; melhorPreco: b
         </div>
       </div>
 
-      {!quote.bookable && (
-        <p className="mt-3 border-t border-slate-100 pt-3 text-xs text-slate-500">
-          O fornecedor não informou a taxa desta oferta, então ela ainda não pode ser
-          reservada. O valor em milhas está correto.
+      <div className="mt-3 flex items-center justify-between gap-3 border-t border-slate-100 pt-3">
+        {/* A explicação ocupa o lugar do que seria a ação: se não dá para
+            reservar, a pessoa precisa saber por quê antes de procurar o botão. */}
+        <p className="text-xs text-slate-500">
+          {!quote.bookable
+            ? 'O fornecedor não informou a taxa desta oferta, então ela ainda não pode ser reservada. O valor em milhas está correto.'
+            : reservada
+              ? 'Você já reservou esta oferta.'
+              : ''}
         </p>
-      )}
+
+        <button
+          type="button"
+          onClick={() => onReservar(quote)}
+          disabled={!quote.bookable || reservada}
+          className="shrink-0 rounded-md border border-brand-600 px-4 py-1.5 text-sm font-medium text-brand-600 transition-colors hover:bg-brand-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-400 disabled:hover:bg-transparent"
+        >
+          {reservada ? 'Reservada' : 'Reservar'}
+        </button>
+      </div>
     </li>
   );
 }

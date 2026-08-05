@@ -1,4 +1,9 @@
-import type { SearchQuery, SearchResponse } from './types';
+import type {
+  CreateOrderRequest,
+  OrderResponse,
+  SearchQuery,
+  SearchResponse,
+} from './types';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3000';
 
@@ -12,7 +17,28 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3000';
  */
 const CLIENT_TIMEOUT_MS = 8000;
 
-export class ApiError extends Error {}
+/**
+ * A reserva só encosta no Postgres — nada de fornecedor externo. 10s é folga
+ * enorme, e é de propósito: um timeout curto aqui abortaria o cliente enquanto
+ * o servidor ainda commita, criando exatamente a incerteza ("reservou ou
+ * não?") que a idempotência existe para resolver. Se estourar, a repetição com
+ * a MESMA chave é segura — mas é melhor não precisar dela.
+ */
+const ORDER_TIMEOUT_MS = 10_000;
+
+export class ApiError extends Error {
+  /**
+   * O `code` do envelope da API (QUOTE_EXPIRED, QUOTE_ALREADY_BOOKED…).
+   * Estável e legível por máquina — a tela decide o texto a partir dele, nunca
+   * comparando a mensagem, que muda quando alguém melhora uma frase.
+   */
+  readonly code: string;
+
+  constructor(message: string, code = 'UNKNOWN') {
+    super(message);
+    this.code = code;
+  }
+}
 
 export interface SearchOutcome {
   response: SearchResponse;
@@ -61,16 +87,98 @@ export async function search(
   }
 
   if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as {
-      error?: { message?: string; details?: { message: string }[] };
-    } | null;
-
-    const detalhes = body?.error?.details?.map((detail) => detail.message).join('; ');
-
-    throw new ApiError(detalhes || body?.error?.message || 'Não foi possível buscar.');
+    throw await toApiError(response, 'Não foi possível buscar.');
   }
 
   return { response: (await response.json()) as SearchResponse, unavailable: false };
+}
+
+export interface BookingOutcome {
+  order: OrderResponse;
+  /** true = a API reconheceu a chave e devolveu a reserva original. */
+  replay: boolean;
+}
+
+/**
+ * POST /orders — o segundo passo do fluxo, sempre depois de uma busca.
+ *
+ * A chave de idempotência vem pronta de quem chamou, e isso não é detalhe de
+ * organização: gerá-la aqui dentro produziria uma chave nova a cada repetição,
+ * que é precisamente o oposto do que ela serve. Ela pertence à TENTATIVA de
+ * reserva, não à requisição HTTP.
+ */
+export async function criarReserva(
+  payload: CreateOrderRequest,
+  signal?: AbortSignal,
+): Promise<BookingOutcome> {
+  const timeout = AbortSignal.timeout(ORDER_TIMEOUT_MS);
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+
+  let response: Response;
+
+  try {
+    response = await fetch(`${API_URL}/orders`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: combined,
+    });
+  } catch (error) {
+    if (signal?.aborted) {
+      throw error;
+    }
+
+    throw new ApiError(
+      'Não conseguimos falar com a API. Se você tentar de novo, a reserva não ' +
+        'será duplicada.',
+      'NETWORK',
+    );
+  }
+
+  if (!response.ok) {
+    throw await toApiError(response, 'Não foi possível concluir a reserva.');
+  }
+
+  return {
+    order: (await response.json()) as OrderResponse,
+    // Só chega até aqui porque a API expõe o header no CORS
+    // (`exposedHeaders: ['Idempotent-Replay']`). Sem isso o navegador o
+    // esconderia e o replay seria invisível na tela.
+    replay: response.headers.get('idempotent-replay') === 'true',
+  };
+}
+
+/** Traduz o envelope `{ error: { code, message, details? } }` em ApiError. */
+async function toApiError(response: Response, padrao: string): Promise<ApiError> {
+  const body = (await response.json().catch(() => null)) as {
+    error?: { code?: string; message?: string; details?: { message: string }[] };
+  } | null;
+
+  const detalhes = body?.error?.details?.map((detail) => detail.message).join('; ');
+
+  return new ApiError(
+    detalhes || body?.error?.message || padrao,
+    body?.error?.code ?? 'UNKNOWN',
+  );
+}
+
+/**
+ * `crypto.randomUUID` existe em todo navegador atual, mas só em contexto
+ * seguro (https ou localhost). O fallback evita que a reserva quebre com
+ * "randomUUID is not a function" numa preview servida por http.
+ */
+export function novaChaveIdempotencia(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+
+  const aleatorio = Array.from({ length: 4 }, () =>
+    Math.floor(Math.random() * 0xffffffff)
+      .toString(16)
+      .padStart(8, '0'),
+  ).join('');
+
+  return `k-${Date.now().toString(16)}-${aleatorio}`;
 }
 
 /** Formata milhas com separador de milhar: 18.500. */
