@@ -18,6 +18,117 @@ decisões sob restrição de tempo. Não é um teste de CRUD.
 
 ---
 
+# A solução
+
+> As decisões e seus porquês estão em **[`DECISIONS.md`](./DECISIONS.md)**. O que segue abaixo
+> desta seção é o enunciado original, preservado como veio.
+
+## Rodando
+
+```bash
+# 1. infraestrutura (Postgres + fornecedores mock)
+cp .env.example .env
+docker compose up -d
+
+# 2. API
+cp api/.env.example api/.env
+cd api && npm install && npm run prisma:migrate && npm run start:dev   # :3000
+
+# 3. Web
+cp web/.env.example web/.env
+cd web && npm install && npm run dev                                   # :3001
+```
+
+> **Portas ocupadas?** Ajuste `POSTGRES_PORT` no `.env` da raiz e `DATABASE_URL`/`PORT` no
+> `api/.env` (e `NEXT_PUBLIC_API_URL` no `web/.env` para casar). Os `.env.example` mantêm os
+> defaults do enunciado.
+
+## Testes
+
+```bash
+cd api && npm test
+```
+
+**38 testes, 6 suítes.** Precisam do Docker de pé (banco e mock), exceto os de normalização,
+que são puros e rodam sem nada:
+
+```bash
+npm test -- normalize        # as 3 sujeiras do fornecedor C, duplicatas, mapa IATA
+```
+
+| Suíte | O que prova |
+|---|---|
+| `test/orders-idempotency.e2e-spec.ts` | **RF4** — duas instâncias reais, corrida de verdade |
+| `test/search-partial.e2e-spec.ts` | teto de 6 s com o B em 8 s, resultado parcial, 503, as 3 sujeiras |
+| `test/search-cache.e2e-spec.ts` | cache sem tocar fornecedor, parcial não cacheado |
+| `src/suppliers/normalize.spec.ts` | normalização e coerção (puro, sem I/O) |
+| `src/orders/orders.service.spec.ts` | o ramo P2002, de forma determinística |
+
+O Jest roda com `maxWorkers: 1` de propósito: o mock só tem `/admin/reset` **global**, então
+arquivos em paralelo se sabotariam — e ainda dividiriam o rate limit de 5 req/s do fornecedor B.
+
+## Vendo os cenários ruins
+
+Com a API e o web de pé, use os endpoints `/admin` do mock e observe a tela:
+
+```bash
+# resultado parcial: o B estoura o teto de 6s
+curl -X POST http://localhost:4000/admin/force-slow/supplier-b
+
+# a oferta mais barata vem sem taxa -> aparece como "taxa a confirmar", não reservável
+curl -X POST "http://localhost:4000/admin/force-dirty/supplier-c?mode=null"
+
+# ninguém responde -> 503 com o motivo de cada fornecedor
+for s in a b c; do curl -X POST http://localhost:4000/admin/force-fail/supplier-$s; done
+
+curl -X POST http://localhost:4000/admin/reset
+```
+
+## Onde olhar
+
+| Arquivo | Por quê |
+|---|---|
+| `api/src/suppliers/http-supplier.client.ts` | o orçamento de tempo e o retry consciente do deadline |
+| `api/src/suppliers/supplier-c.client.ts` | as três sujeiras e por que nenhuma derruba a oferta |
+| `api/src/search/search.service.ts` | orquestração, resultado parcial, cache e single-flight |
+| `api/src/orders/orders.service.ts` | idempotência: INSERT-primeiro + P2002 tratado |
+| `api/prisma/schema.prisma` | `idempotencyKey @unique` — a garantia inteira do RF2 |
+| `web/components/search-screen.tsx` | os estados de UI, incluindo os três "além de loading/erro/sucesso" |
+
+## Endpoints
+
+`POST /search` · `POST /orders` · `GET /health`
+
+O `/search` responde **200** sempre que ao menos um fornecedor respondeu (inclusive parcial) e
+**503** quando nenhum respondeu — mas com o mesmo envelope no corpo, para o front continuar
+sabendo *quem* falhou.
+
+```jsonc
+{
+  "status": "partial",          // complete | partial | unavailable
+  "cached": false,
+  "elapsedMs": 4531,
+  "quotes": [{ "id": "…", "supplier": "C", "carrier": "LATAM", "miles": 17500,
+               "taxesBrl": 55.79, "bookable": true }],
+  "suppliers": [{ "code": "B", "status": "timeout", "elapsedMs": 4500,
+                  "message": "Não respondeu em 4500ms" }]
+}
+```
+
+## Uma dependência foi adicionada
+
+`zod`, na API. O desafio tem **dois** problemas de validação — o contrato do nosso cliente, onde
+rejeitar é correto, e o payload dos fornecedores, onde rejeitar é caro — e uma gramática só
+cobre os dois. Detalhe importante: a validação de *envelope* usa zod, mas a **coerção de campo é
+escrita à mão**, porque `z.coerce.number()` converte `null` em `0` e transformaria a sujeira do
+fornecedor C numa tarifa de R$ 0,00 silenciosa.
+
+---
+
+---
+
+# Enunciado original
+
 ## 1. Subindo o ambiente
 
 **Pré-requisitos:** Docker (com Compose) e Node.js 20 ou superior — recomendamos a linha LTS 24.
