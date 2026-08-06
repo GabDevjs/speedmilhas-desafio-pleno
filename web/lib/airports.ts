@@ -27,6 +27,18 @@ export function cityOf(code: string): string {
   return AIRPORTS.find((airport) => airport.code === code)?.city ?? code;
 }
 
+/**
+ * O rótulo com o terminal — o mesmo do seletor.
+ *
+ * Na lista de resultados o terminal é ruído, e por isso ali se usa `cityOf`. Na
+ * reserva ele deixa de ser: quem está confirmando a compra precisa saber que
+ * embarca em Guarulhos e não em Congonhas. É a única tela em que o erro sai
+ * caro.
+ */
+export function nameOf(code: string): string {
+  return AIRPORTS.find((airport) => airport.code === code)?.name ?? code;
+}
+
 export function formatDate(iso: string): string {
   const [year, month, day] = iso.split('-');
 
