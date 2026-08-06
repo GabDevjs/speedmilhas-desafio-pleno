@@ -7,6 +7,7 @@ import type {
   SupplierResultResponse,
   SupplierResultStatus,
 } from './dto/search-response.types';
+import type { StreamQuote } from './dto/search-stream.types';
 
 /** Nome de exibição por fornecedor, para a tela não mostrar só a letra. */
 const SUPPLIER_NAMES: Record<SupplierCode, string> = {
@@ -36,6 +37,14 @@ export function toQuoteResponse(quote: Quote): QuoteResponse {
     bookable: quote.bookable,
     expiresAt: quote.expiresAt.toISOString(),
   };
+}
+
+/**
+ * A mesma cotação, mais o `supplierIndex` que o cliente do stream precisa para
+ * reproduzir a ordenação total a cada lote. Ver dto/search-stream.types.ts.
+ */
+export function toStreamQuote(quote: Quote): StreamQuote {
+  return { ...toQuoteResponse(quote), supplierIndex: quote.supplierIndex };
 }
 
 function toSupplierResponse(run: SupplierRun): SupplierResultResponse {

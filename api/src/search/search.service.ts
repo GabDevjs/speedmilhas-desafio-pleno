@@ -12,7 +12,8 @@ import type {
 } from '../suppliers/supplier.types';
 import type { SearchRequest } from './dto/search-request.schema';
 import type { SearchResponse } from './dto/search-response.types';
-import { toSearchResponse } from './search-response.mapper';
+import type { OnSearchProgress } from './dto/search-stream.types';
+import { sortQuotes, toSearchResponse, toStreamQuote } from './search-response.mapper';
 
 /** O que a busca produziu, antes de virar HTTP. */
 export interface SearchResult {
@@ -47,7 +48,11 @@ export class SearchService {
     @Inject(SUPPLIER_CLIENTS) private readonly suppliers: readonly SupplierClient[],
   ) {}
 
-  async search(request: SearchRequest): Promise<SearchResult> {
+  /**
+   * @param onProgress opcional, usado só pelo canal SSE. Recebe cada fornecedor
+   * que termina — depois de as cotações dele já estarem no banco.
+   */
+  async search(request: SearchRequest, onProgress?: OnSearchProgress): Promise<SearchResult> {
     const query: SearchQuery = {
       origin: request.origin,
       destination: request.destination,
@@ -57,17 +62,34 @@ export class SearchService {
     const cached = await this.readFromCache(query);
 
     if (cached) {
+      // Um acerto de cache saía daqui sem deixar rastro nenhum, e só o caminho
+      // lento logava. Em produção isso significa não conseguir responder "o
+      // cache está funcionando?" sem ir ao banco — justo a pergunta que se faz
+      // quando a conta de chamadas a fornecedor sobe.
+      this.logger.log(
+        `${query.origin}->${query.destination} ${query.date} CACHE_HIT ` +
+          `${cached.quotes.length} cotações (busca ${cached.searchId})`,
+      );
+
       return { response: cached, unavailable: false };
     }
 
     const key = this.cacheKey(query);
     const running = this.inFlight.get(key);
 
+    // Quem chega em cima de uma busca em voo recebe o resultado dela, mas não
+    // os eventos dos fornecedores que já responderam — o `onProgress` pertence
+    // a quem iniciou a busca. Na prática o cliente vê só o `done`, o que é
+    // correto: a informação é a mesma, só não é incremental. Transformar o
+    // inFlight num broadcast custaria mais estado do que o ganho justifica.
     if (running) {
       return running;
     }
 
-    const promise = this.runSearch(query).finally(() => this.inFlight.delete(key));
+    const promise = this.runSearch(query, onProgress).finally(() =>
+      this.inFlight.delete(key),
+    );
+
     this.inFlight.set(key, promise);
 
     return promise;
@@ -80,6 +102,11 @@ export class SearchService {
   /**
    * Só resultado COMPLETE entra no cache (cacheExpiresAt null nos demais), então
    * basta filtrar por validade — não há risco de servir um parcial congelado.
+   *
+   * O mesmo filtro faz a limpeza de um caso novo: como a linha `Search` passou a
+   * ser criada ANTES dos fornecedores (ver runSearch), uma busca interrompida no
+   * meio deixa uma linha sem status final. Ela nasce com cacheExpiresAt null e
+   * portanto nunca é servida — vira lixo inerte, não resultado errado.
    */
   private async readFromCache(query: SearchQuery): Promise<SearchResponse | null> {
     const hit = await this.prisma.search.findFirst({
@@ -103,39 +130,87 @@ export class SearchService {
     return toSearchResponse(hit, hit.quotes, hit.supplierRuns, { cached: true });
   }
 
-  private async runSearch(query: SearchQuery): Promise<SearchResult> {
+  /**
+   * A PERSISTÊNCIA ACONTECE EM TRÊS MOMENTOS, NÃO EM UM.
+   *
+   * A versão anterior gravava tudo depois do Promise.all. Isso impede o canal
+   * incremental: os ids das cotações são nossos (randomUUID), então dá para
+   * mostrá-las assim que o fornecedor responde — mas mostrar uma oferta que
+   * ainda não existe no banco abriria uma janela de até ~4,6s em que o botão
+   * "Reservar" devolveria 404. Gravar por fornecedor fecha essa janela: quando o
+   * cliente vê a oferta, ela já é reservável.
+   *
+   * O POST /search sai GANHANDO com a mudança, não perdendo: os inserts de A e C
+   * agora acontecem enquanto ainda se espera o B, em vez de somarem ao fim.
+   */
+  private async runSearch(
+    query: SearchQuery,
+    onProgress?: OnSearchProgress,
+  ): Promise<SearchResult> {
     const startedAt = Date.now();
     const deadlineAt = startedAt + env.SEARCH_BUDGET_MS;
+
+    const searchId = randomUUID();
+    const expiresAt = new Date(startedAt + env.QUOTE_TTL_SECONDS * 1000);
+
+    // (1) A linha da busca precisa existir antes das cotações apontarem para ela.
+    // Status e elapsedMs são provisórios; cacheExpiresAt null mantém a linha
+    // fora do cache até o desfecho ser conhecido.
+    await this.prisma.search.create({
+      data: {
+        id: searchId,
+        origin: query.origin,
+        destination: query.destination,
+        departureDate: query.date,
+        status: 'PARTIAL',
+        elapsedMs: 0,
+        cacheExpiresAt: null,
+      },
+    });
+
+    let concluidos = 0;
 
     // Promise.all é seguro porque nenhum cliente lança — falha vem como valor.
     // Cada cliente respeita o próprio teto E o deadline global, então o conjunto
     // termina naturalmente dentro do orçamento, sem corrida adicional aqui.
     const outcomes = await Promise.all(
-      this.suppliers.map((supplier) => supplier.fetchQuotes(query, deadlineAt)),
+      this.suppliers.map(async (supplier) => {
+        const outcome = await supplier.fetchQuotes(query, deadlineAt);
+
+        // (2) Grava ESTE fornecedor. O await antes do onProgress é o que garante
+        // a invariante "toda cotação emitida já está no banco".
+        const quotes = await this.persistOutcome(searchId, outcome, expiresAt);
+
+        concluidos += 1;
+        onProgress?.({
+          quotes: sortQuotes(quotes).map(toStreamQuote),
+          concluidos,
+          total: this.suppliers.length,
+        });
+
+        return outcome;
+      }),
     );
 
     const elapsedMs = Date.now() - startedAt;
     const responded = outcomes.filter((outcome) => outcome.kind === 'ok').length;
     const status = this.resolveStatus(outcomes, responded);
 
-    const searchId = randomUUID();
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + env.QUOTE_TTL_SECONDS * 1000);
-
-    const search = await this.persist({
-      searchId,
-      query,
-      status,
-      elapsedMs,
-      outcomes,
-      expiresAt,
-      // Parcial não é cacheável: congelá-lo por 60s esconderia a recuperação do
-      // fornecedor e o usuário continuaria vendo "B fora do ar" depois de o B
-      // já ter voltado.
-      cacheExpiresAt:
-        status === 'COMPLETE'
-          ? new Date(now.getTime() + env.SEARCH_CACHE_TTL_SECONDS * 1000)
-          : null,
+    // (3) Só agora o desfecho é conhecido — e só agora a busca pode virar cache.
+    const search = await this.prisma.search.update({
+      where: { id: searchId },
+      data: {
+        status,
+        elapsedMs,
+        // Parcial não é cacheável: congelá-lo por 60s esconderia a recuperação
+        // do fornecedor e o usuário continuaria vendo uma lista incompleta
+        // depois de o fornecedor já ter voltado.
+        cacheExpiresAt:
+          status === 'COMPLETE'
+            ? new Date(Date.now() + env.SEARCH_CACHE_TTL_SECONDS * 1000)
+            : null,
+      },
+      include: { quotes: true, supplierRuns: true },
     });
 
     this.logger.log(
@@ -150,6 +225,61 @@ export class SearchService {
       }),
       unavailable: status === 'UNAVAILABLE',
     };
+  }
+
+  /**
+   * Grava o desfecho de UM fornecedor e devolve as cotações criadas.
+   *
+   * O lote vai num $transaction em array (batch, não interativo): é uma ida só
+   * ao banco e mantém cotações e SupplierRun consistentes entre si. Interativo
+   * seria errado aqui pelo motivo já conhecido no projeto — um INSERT que falha
+   * dentro de transação aberta a deixa abortada e derruba o comando seguinte.
+   */
+  private async persistOutcome(
+    searchId: string,
+    outcome: SupplierOutcome,
+    expiresAt: Date,
+  ): Promise<Quote[]> {
+    const run: Prisma.SupplierRunCreateInput = {
+      id: randomUUID(),
+      search: { connect: { id: searchId } },
+      supplier: outcome.supplier,
+      status: this.statusOf(outcome),
+      httpStatus: outcome.kind === 'fail' ? outcome.httpStatus : null,
+      elapsedMs: outcome.elapsedMs,
+      attempts: outcome.attempts,
+      itemsRaw: outcome.kind === 'ok' ? outcome.itemsRaw : 0,
+      itemsKept: outcome.kind === 'ok' ? outcome.quotes.length : 0,
+      message: outcome.kind === 'fail' ? outcome.message : null,
+    };
+
+    if (outcome.kind !== 'ok' || outcome.quotes.length === 0) {
+      await this.prisma.supplierRun.create({ data: run });
+
+      return [];
+    }
+
+    const rows: Prisma.QuoteCreateManyInput[] = outcome.quotes.map((quote) => ({
+      id: randomUUID(),
+      searchId,
+      supplier: quote.supplier,
+      carrier: quote.carrier,
+      carrierCode: quote.carrierCode,
+      miles: quote.miles,
+      taxesBrl: quote.taxesBrl,
+      // Sem taxa não dá para cobrar com segurança: a oferta aparece para
+      // comparação, mas não é reservável.
+      bookable: quote.taxesBrl !== null,
+      supplierIndex: quote.supplierIndex,
+      expiresAt,
+    }));
+
+    const [quotes] = await this.prisma.$transaction([
+      this.prisma.quote.createManyAndReturn({ data: rows }),
+      this.prisma.supplierRun.create({ data: run }),
+    ]);
+
+    return quotes;
   }
 
   private resolveStatus(
@@ -181,66 +311,7 @@ export class SearchService {
         return 'ERROR';
     }
   }
-
-  private async persist(input: {
-    searchId: string;
-    query: SearchQuery;
-    status: 'COMPLETE' | 'PARTIAL' | 'UNAVAILABLE';
-    elapsedMs: number;
-    outcomes: SupplierOutcome[];
-    expiresAt: Date;
-    cacheExpiresAt: Date | null;
-  }): Promise<Search & { quotes: Quote[]; supplierRuns: SupplierRun[] }> {
-    const quotes: Prisma.QuoteCreateManySearchInput[] = [];
-    const runs: Prisma.SupplierRunCreateManySearchInput[] = [];
-
-    for (const outcome of input.outcomes) {
-      runs.push({
-        id: randomUUID(),
-        supplier: outcome.supplier,
-        status: this.statusOf(outcome),
-        httpStatus: outcome.kind === 'fail' ? outcome.httpStatus : null,
-        elapsedMs: outcome.elapsedMs,
-        attempts: outcome.attempts,
-        itemsRaw: outcome.kind === 'ok' ? outcome.itemsRaw : 0,
-        itemsKept: outcome.kind === 'ok' ? outcome.quotes.length : 0,
-        message: outcome.kind === 'fail' ? outcome.message : null,
-      });
-
-      if (outcome.kind !== 'ok') {
-        continue;
-      }
-
-      for (const quote of outcome.quotes) {
-        quotes.push({
-          id: randomUUID(),
-          supplier: quote.supplier,
-          carrier: quote.carrier,
-          carrierCode: quote.carrierCode,
-          miles: quote.miles,
-          taxesBrl: quote.taxesBrl,
-          // Sem taxa não dá para cobrar com segurança: a oferta aparece para
-          // comparação, mas não é reservável.
-          bookable: quote.taxesBrl !== null,
-          supplierIndex: quote.supplierIndex,
-          expiresAt: input.expiresAt,
-        });
-      }
-    }
-
-    return this.prisma.search.create({
-      data: {
-        id: input.searchId,
-        origin: input.query.origin,
-        destination: input.query.destination,
-        departureDate: input.query.date,
-        status: input.status,
-        elapsedMs: input.elapsedMs,
-        cacheExpiresAt: input.cacheExpiresAt,
-        quotes: { createMany: { data: quotes } },
-        supplierRuns: { createMany: { data: runs } },
-      },
-      include: { quotes: true, supplierRuns: true },
-    });
-  }
 }
+
+/** Reexportado para os testes que inspecionam o formato persistido. */
+export type PersistedSearch = Search & { quotes: Quote[]; supplierRuns: SupplierRun[] };

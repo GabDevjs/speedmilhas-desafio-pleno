@@ -42,6 +42,15 @@ export async function bootTestApp(): Promise<TestApp> {
  * histórico em vez do comportamento — e falharia por um motivo que não é bug.
  */
 export async function limparBuscasDe(prisma: PrismaService, datas: string[]): Promise<void> {
+  // As reservas saem primeiro: Order.quote é RESTRICT (um assento vendido não
+  // pode sumir por efeito colateral), então o cascade da Search esbarra na FK
+  // em qualquer teste que tenha chegado a reservar. Sem isto, o deleteMany
+  // lança dentro do afterAll e o `app.close()` seguinte nunca roda — a suíte
+  // trava com handles abertos em vez de acusar o erro.
+  await prisma.order.deleteMany({
+    where: { quote: { search: { departureDate: { in: datas } } } },
+  });
+
   await prisma.search.deleteMany({ where: { departureDate: { in: datas } } });
 }
 
@@ -92,6 +101,77 @@ export async function postSearch(
   const body = (await response.json()) as SearchResponse;
 
   return { status: response.status, body, elapsedMs: Date.now() - startedAt };
+}
+
+export interface StreamEvent {
+  type: string;
+  data: unknown;
+  /** Quando este evento chegou ao cliente. É o que permite provar ORDEM. */
+  at: number;
+}
+
+/**
+ * Consome o SSE de GET /search/stream até o servidor fechar.
+ *
+ * `onEvent` é aguardado dentro do laço de leitura, então o que ele fizer
+ * acontece comprovadamente ANTES do evento seguinte ser processado — é isso que
+ * permite reservar uma oferta no meio da busca e provar que deu certo.
+ */
+export async function lerStream(
+  port: number,
+  query: { origin: string; destination: string; date: string },
+  onEvent?: (evento: StreamEvent) => Promise<void> | void,
+): Promise<StreamEvent[]> {
+  const params = new URLSearchParams(query).toString();
+  const response = await fetch(`http://localhost:${port}/search/stream?${params}`);
+
+  if (!response.body) {
+    throw new Error(`stream sem corpo (HTTP ${response.status})`);
+  }
+
+  const eventos: StreamEvent[] = [];
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  for await (const chunk of response.body as AsyncIterable<Uint8Array>) {
+    buffer += decoder.decode(chunk, { stream: true });
+
+    let corte = buffer.indexOf('\n\n');
+
+    while (corte !== -1) {
+      const evento = parseSse(buffer.slice(0, corte));
+
+      buffer = buffer.slice(corte + 2);
+
+      if (evento) {
+        eventos.push(evento);
+        await onEvent?.(evento);
+      }
+
+      corte = buffer.indexOf('\n\n');
+    }
+  }
+
+  return eventos;
+}
+
+function parseSse(bruto: string): StreamEvent | null {
+  let type = 'message';
+  const dados: string[] = [];
+
+  for (const linha of bruto.split('\n')) {
+    if (linha.startsWith('event:')) {
+      type = linha.slice(6).trim();
+    } else if (linha.startsWith('data:')) {
+      dados.push(linha.slice(5).trim());
+    }
+  }
+
+  if (dados.length === 0) {
+    return null;
+  }
+
+  return { type, data: JSON.parse(dados.join('\n')) as unknown, at: Date.now() };
 }
 
 /**
