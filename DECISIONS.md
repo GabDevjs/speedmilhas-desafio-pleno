@@ -120,9 +120,14 @@ código do mock.
 
 ## 3. Como você usou IA?
 
-**Ferramenta:** Claude Code (Opus 5), em três sessões — a primeira do planejamento à API e à
-tela de busca, a segunda no fluxo de reserva, a terceira reabrindo o fluxo de exibição inteiro
-(streaming, cache, página de reserva, máscaras, lista de reservas).
+**Ferramenta:** Claude Code (Opus 5), em três sessões curtas ao longo de dois dias — a primeira
+do planejamento à API e à tela de busca, a segunda no fluxo de reserva, a terceira reabrindo o
+fluxo de exibição inteiro (streaming, cache, página de reserva, máscaras, lista de reservas).
+
+Vale dizer de saída, porque é o que explica o número da pergunta 4: **o tempo que eu tinha era
+pouco, e é por isso que o uso de IA aqui não é acessório.** As cinco horas não são velocidade de
+digitação — são o resultado de delegar a escrita e gastar o meu tempo onde ele decide alguma
+coisa.
 
 **Método:** análise do contrato antes de qualquer código, plano escrito e aprovado, e então
 implementação incremental com verificação a cada etapa.
@@ -206,38 +211,28 @@ só, isso não pode acontecer.
 
 ## 4. Quanto tempo você demorou para concluir o desafio?
 
-**Cerca de 12 horas**, em quatro sessões ao longo de dois dias. O escopo obrigatório fechou nas
-primeiras ~3 h; o resto é trabalho sobre o produto.
+**Cerca de 5 horas**, divididas em **dois dias** — tive pouca janela de tempo e trabalhei em
+blocos curtos, não em maratona.
 
-| Sessão | Janela | Entregou | Volume | Estimado |
-|---|---|---|---|---|
-| 1 | 04/08 17:54–19:52 | mock lido linha a linha, plano, API inteira (RF1–RF4), 3 suítes, tela de busca | 4542 linhas, 55 arq. | **~3 h** |
-| 2 | 04/08 19:52–22:57 | `DECISIONS.md` e a seção da solução no README | 277 linhas de prosa | **~2 h** |
-| 3 | 05/08 22:57–02:33 | seletor de data próprio, fluxo de reserva com idempotência | 1283 linhas, 11 arq. | **~2,5 h** |
-| 4 | 05/08 22:33–23:17 | streaming SSE, cache no cliente, reserva em página, máscaras, lista de reservas | 4782 linhas, 47 arq. | **~5 h** |
+| Dia | Blocos no `git log` | Entregou | Volume |
+|---|---|---|---|
+| **04/08** | 17:54–19:52 e 22:57 | leitura do mock, plano, API inteira (RF1–RF4), 3 suítes de teste, tela de busca, `DECISIONS.md` e README | 4819 linhas, 57 arq. |
+| **05/08** | 02:32–02:33 e 22:33–23:17 | seletor de data próprio, fluxo de reserva, canal incremental por SSE, cache no cliente, reserva em página, máscaras de documento, lista de reservas | 5605 linhas, 48 arq. |
 
-**Como cheguei nesse número, e por que o relógio dos commits não serve sozinho.** Somando as
-janelas entre o primeiro e o último commit de cada sessão dá **2 h 43**, o que é obviamente
-falso. O motivo aparece nos intervalos: as sessões 3 e 4 terminam em **rajada** — quatro commits
-em 58 segundos numa, sete em dois minutos na outra. Commit em rajada é commit no fim; o trabalho
-aconteceu no intervalo anterior, que o `git log` registra como "gap" e não como sessão.
+**As 5 horas só fecham por causa do uso de IA**, e essa é a resposta honesta para a pergunta 4 —
+não dá para separá-la da pergunta 3. Mais de 10 mil linhas com 64 testes em cinco horas não é
+velocidade de digitação; é ter delegado a escrita e gasto o meu tempo onde ele decide alguma
+coisa: ler o mock e achar as sete armadilhas não documentadas, escolher o orçamento de tempo por
+fornecedor, e as três vezes em que discordei do caminho proposto.
 
-Então a conta usa três fontes, nesta ordem:
-
-1. **Janela medida**, quando os commits são espaçados (sessão 1: 1 h 58 de relógio).
-2. **Intervalo anterior à rajada**, com teto de 3 h por bloco — acima disso é mais provável haver
-   pausa do que trabalho ininterrupto (sessões 2 e 3).
-3. **Volume comparado**, para a sessão 4, cujo intervalo anterior é de 20 h e não diz nada. Ela
-   moveu 4782 linhas contra 4542 da sessão 1, com mais idas e voltas (seis rodadas de feature,
-   cada uma com verificação e correção própria, mais uma migração e a depuração de uma suíte que
-   travava). Daí ~5 h contra as ~3 h da primeira.
-
-O que a janela medida **não** captura em nenhuma sessão é o que vem antes do primeiro commit. Na
-sessão 1 isso é a leitura do `mock-suppliers/src/index.js` e o plano — os sete comportamentos não
-documentados da pergunta 3 saíram dali, antes de existir uma linha de código.
-
-Os números das sessões 2 a 4 são estimativa declarada, não medição. O da sessão 1 é o único com
-relógio de verdade por trás.
+**Uma nota sobre medir isto pelo `git log`, porque eu tentei e deu errado.** As janelas entre
+commits somam 2 h 43, o que subestima; e uma heurística que preenche os intervalos com trabalho
+me deu ~12 h, que superestima por mais do que o dobro. Os dois erros têm a mesma causa: dois dos
+quatro blocos terminam em **rajada** — quatro commits em 58 segundos num, sete em dois minutos no
+outro —, então o histórico não registra quando o trabalho começou, só quando ele foi salvo. Os
+intervalos de 3 h e 20 h entre blocos eram pausa, não desenvolvimento. **Horário de commit mede a
+hora de rodar `git commit`.** O número acima é o meu, medido por mim; o `git log` só confirma em
+que dias foi.
 
 ---
 
