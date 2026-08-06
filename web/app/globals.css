@@ -27,3 +27,32 @@
 .numeros {
   font-variant-numeric: tabular-nums;
 }
+
+/* As ofertas chegam em lotes, não de uma vez.
+ *
+ * Sem transição, um lote novo faz três cards materializarem do nada no meio da
+ * lista e a página dar um solavanco. A entrada curta transforma isso em "chegou
+ * mais" — a informação é a mesma, o susto não.
+ *
+ * Como a chave do React é o id da cotação, a animação só roda na montagem de um
+ * card novo: reordenar a lista não a dispara de novo. */
+@keyframes entra {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.entra {
+  animation: entra 220ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .entra {
+    animation: none;
+  }
+}

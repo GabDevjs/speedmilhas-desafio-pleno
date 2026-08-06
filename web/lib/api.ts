@@ -1,21 +1,21 @@
 import type {
   CreateOrderRequest,
   OrderResponse,
+  QuoteDetail,
   SearchQuery,
   SearchResponse,
 } from './types';
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3000';
+export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3000';
 
 /**
  * Teto do cliente maior que o da API (6s), de propósito.
  *
  * A API garante resposta em até 6 segundos. Se estourarmos 8, o problema não é
- * "os fornecedores estão lentos" — é a API não estar respondendo. São causas
- * diferentes e a tela diz coisas diferentes para cada uma; um timeout de 6s
- * aqui confundiria as duas.
+ * "os fornecedores estão lentos" — é a API não estar respondendo. Continuam
+ * sendo causas diferentes no log, mesmo que a tela trate as duas igual.
  */
-const CLIENT_TIMEOUT_MS = 8000;
+export const CLIENT_TIMEOUT_MS = 8000;
 
 /**
  * A reserva só encosta no Postgres — nada de fornecedor externo. 10s é folga
@@ -71,10 +71,10 @@ export async function search(
       throw error;
     }
 
-    throw new ApiError(
-      'Não conseguimos falar com a API. Verifique se ela está rodando em ' +
-        `${API_URL} e tente de novo.`,
-    );
+    // O texto morre aqui: a tela escolhe o que dizer a partir do `code`, e o
+    // detalhe técnico (inclusive a URL da API) fica no console. Ver
+    // lib/mensagens.ts.
+    throw new ApiError(`falha de rede em ${API_URL}/search`, 'NETWORK');
   }
 
   // 503 NÃO é tratado como exceção.
@@ -87,10 +87,82 @@ export async function search(
   }
 
   if (!response.ok) {
-    throw await toApiError(response, 'Não foi possível buscar.');
+    throw await toApiError(response, 'POST /search');
   }
 
   return { response: (await response.json()) as SearchResponse, unavailable: false };
+}
+
+/**
+ * Uma cotação sozinha, para a página de reserva se sustentar sem depender do
+ * que estava na memória da tela de busca — recarregar a aba ou colar o link em
+ * outro lugar tem que funcionar.
+ */
+export async function buscarCotacao(
+  quoteId: string,
+  signal?: AbortSignal,
+): Promise<QuoteDetail> {
+  const timeout = AbortSignal.timeout(CLIENT_TIMEOUT_MS);
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+
+  let response: Response;
+
+  try {
+    response = await fetch(`${API_URL}/quotes/${encodeURIComponent(quoteId)}`, {
+      signal: combined,
+    });
+  } catch (error) {
+    if (signal?.aborted) {
+      throw error;
+    }
+
+    throw new ApiError(`falha de rede em ${API_URL}/quotes`, 'NETWORK');
+  }
+
+  if (!response.ok) {
+    throw await toApiError(response, `GET /quotes/${quoteId}`);
+  }
+
+  return (await response.json()) as QuoteDetail;
+}
+
+/**
+ * As reservas destes ids. A API não lista sem receber ids — ver
+ * `orders.controller.ts` e `lib/reservas.ts`.
+ *
+ * Ids que já não existem simplesmente não voltam, e isso é tratado como normal
+ * e não como erro: o banco é a fonte da verdade, e o registro local é só uma
+ * trilha para reencontrar o que foi feito.
+ */
+export async function buscarReservas(
+  ids: string[],
+  signal?: AbortSignal,
+): Promise<OrderResponse[]> {
+  if (ids.length === 0) {
+    return [];
+  }
+
+  const timeout = AbortSignal.timeout(CLIENT_TIMEOUT_MS);
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const params = new URLSearchParams({ ids: ids.join(',') }).toString();
+
+  let response: Response;
+
+  try {
+    response = await fetch(`${API_URL}/orders?${params}`, { signal: combined });
+  } catch (error) {
+    if (signal?.aborted) {
+      throw error;
+    }
+
+    throw new ApiError(`falha de rede em ${API_URL}/orders`, 'NETWORK');
+  }
+
+  if (!response.ok) {
+    throw await toApiError(response, 'GET /orders');
+  }
+
+  return ((await response.json()) as { orders: OrderResponse[] }).orders;
 }
 
 export interface BookingOutcome {
@@ -128,15 +200,11 @@ export async function criarReserva(
       throw error;
     }
 
-    throw new ApiError(
-      'Não conseguimos falar com a API. Se você tentar de novo, a reserva não ' +
-        'será duplicada.',
-      'NETWORK',
-    );
+    throw new ApiError(`falha de rede em ${API_URL}/orders`, 'NETWORK');
   }
 
   if (!response.ok) {
-    throw await toApiError(response, 'Não foi possível concluir a reserva.');
+    throw await toApiError(response, 'POST /orders');
   }
 
   return {
@@ -148,8 +216,16 @@ export async function criarReserva(
   };
 }
 
-/** Traduz o envelope `{ error: { code, message, details? } }` em ApiError. */
-async function toApiError(response: Response, padrao: string): Promise<ApiError> {
+/**
+ * Traduz o envelope `{ error: { code, message, details? } }` em ApiError.
+ *
+ * O que importa aqui é o `code`. A `message` e os `details` do zod são
+ * concatenados só para o log: eram exibidos direto na tela antes, e o resultado
+ * era o usuário lendo "date deve estar no formato YYYY-MM-DD; origin e
+ * destination devem ser diferentes" — a linguagem do nosso schema vazando para
+ * quem só queria comparar preço.
+ */
+async function toApiError(response: Response, contexto: string): Promise<ApiError> {
   const body = (await response.json().catch(() => null)) as {
     error?: { code?: string; message?: string; details?: { message: string }[] };
   } | null;
@@ -157,7 +233,7 @@ async function toApiError(response: Response, padrao: string): Promise<ApiError>
   const detalhes = body?.error?.details?.map((detail) => detail.message).join('; ');
 
   return new ApiError(
-    detalhes || body?.error?.message || padrao,
+    `${contexto}: ${detalhes || body?.error?.message || `HTTP ${response.status}`}`,
     body?.error?.code ?? 'UNKNOWN',
   );
 }

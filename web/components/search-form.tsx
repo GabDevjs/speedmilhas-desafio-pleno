@@ -1,9 +1,10 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { AIRPORTS } from '../lib/airports';
 import { hojeIso } from '../lib/calendar';
+import { aquecer } from '../lib/prefetch';
 import type { SearchQuery } from '../lib/types';
 import { DatePicker } from './date-picker';
 
@@ -17,6 +18,35 @@ export function SearchForm({
   const [origin, setOrigin] = useState('GRU');
   const [destination, setDestination] = useState('GIG');
   const [date, setDate] = useState(hojeIso);
+
+  const jaBuscou = useRef(false);
+
+  /**
+   * AQUECE A BUSCA ANTES DO CLIQUE.
+   *
+   * O formulário nasce preenchido (GRU → GIG, hoje) e leva alguns segundos até
+   * alguém decidir e clicar. Esse tempo é grátis: buscar durante ele faz o
+   * clique cair no cache e responder na hora.
+   *
+   * A espera de 700ms não é enfeite. O fornecedor B tem rate limit de 5 req/s
+   * por IP, então disparar a cada tecla ou a cada troca de select gastaria o
+   * balde que a busca de verdade vai precisar. Aquecemos quando a escolha
+   * ASSENTA, não enquanto ela acontece — e uma vez só por combinação, o que o
+   * cache do lib/prefetch garante.
+   *
+   * Depois da primeira busca real o aquecimento para: dali em diante o usuário
+   * está lendo resultados, e mexer no formulário passa a ser refinamento, não
+   * hesitação.
+   */
+  useEffect(() => {
+    if (!destination || loading || jaBuscou.current) {
+      return;
+    }
+
+    const id = setTimeout(() => void aquecer({ origin, destination, date }), 700);
+
+    return () => clearTimeout(id);
+  }, [origin, destination, date, loading]);
 
   /**
    * Trocar a origem pode invalidar o destino já escolhido.
@@ -40,6 +70,7 @@ export function SearchForm({
       return;
     }
 
+    jaBuscou.current = true;
     onSearch({ origin, destination, date });
   }
 
