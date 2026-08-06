@@ -129,7 +129,7 @@ sabendo *quem* falhou.
 
 O `GET /search/stream?origin=GRU&destination=GIG&date=…` é **aditivo**: entrega o mesmo
 resultado em parcelas (SSE) e fecha com o envelope idêntico ao do POST. Reproduza com
-`curl -N`. A primeira oferta chega em ~170 ms em vez de ~3,8 s — ver a seção 5 do `DECISIONS.md`.
+`curl -N`. A primeira oferta chega em ~170 ms em vez de ~3,8 s — ver a seção 6 do `DECISIONS.md`.
 
 ```
 event: ofertas     data: { "quotes": [ … ] }        ← já persistidas, já reserváveis

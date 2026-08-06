@@ -41,8 +41,9 @@ limit. Circuit breaker: resolveria o custo de bater num fornecedor sabidamente f
 único cliente e 6 s de teto o ganho é pequeno perto do estado extra — o cache acabou cobrindo o
 mesmo problema por outro caminho.
 
-**Streaming/SSE eu descartei e depois voltei atrás** — como endpoint *aditivo*, não como
-substituto. Ver a seção 5.
+**Streaming/SSE foi descartado aqui e reaberto depois**, por pressão minha e não por revisão
+técnica — virou endpoint *aditivo*, não substituto. A história está na pergunta 3; o desenho,
+na seção 6.
 
 Uma nota que vale para quem for medir: **abortar não cancela nada no mock** — o `sleep` dele é
 um `setTimeout` puro, sem tratamento de desconexão. Ele termina e incrementa `stats.ok` para
@@ -119,7 +120,9 @@ código do mock.
 
 ## 3. Como você usou IA?
 
-**Ferramenta:** Claude Code (Opus 5), em sessão única, do planejamento à implementação.
+**Ferramenta:** Claude Code (Opus 5), em três sessões — a primeira do planejamento à API e à
+tela de busca, a segunda no fluxo de reserva, a terceira reabrindo o fluxo de exibição inteiro
+(streaming, cache, página de reserva, máscaras, lista de reservas).
 
 **Método:** análise do contrato antes de qualquer código, plano escrito e aprovado, e então
 implementação incremental com verificação a cada etapa.
@@ -145,34 +148,132 @@ usava `error instanceof Error` para ler o nome da exceção, e `instanceof` não
 — sob Jest, o `DOMException` do `AbortSignal.timeout()` vem de outro realm e a checagem dava
 `false`. O sintoma só aparecia nos testes, que é o pior lugar para um bug se esconder.
 
-**Onde discordei:**
+**Onde discordei.** Três vezes, e as três mudaram o produto.
 
-<!-- TODO (Gabriel): completar com um caso concreto seu.
-     A pergunta pede um ponto em que você seguiu por outro caminho — vale registrar algo
-     que surja na sua revisão do código, ou uma decisão sua que contrarie o que foi sugerido
-     aqui. Sem isso a resposta fica incompleta, e é a parte que o avaliador mais lê. -->
+**1. O canal da busca.** A IA entregou o fluxo em REST: um `POST /search` que agrega os três
+fornecedores e responde de uma vez. Está certo pelo enunciado — o RF1 pede resposta agregada — e
+o `DECISIONS.md` chegou a listar streaming entre as alternativas descartadas, com a justificativa
+de que mudaria o contrato.
+
+Discordei olhando a tela, não o código. Os três fornecedores **não respondem no mesmo tempo**: o
+A leva ~400 ms, o C ~1 s, o B até 4,5 s. Uma resposta agregada obriga a tela a esperar o mais
+lento para mostrar qualquer coisa — dados que existem há quatro segundos ficam invisíveis por
+causa de um fornecedor. Pedi um canal persistente, que entregasse cada fornecedor conforme ele
+chegasse.
+
+A saída não foi trocar REST por streaming, foi **somar**: `GET /search/stream` novo, `POST
+/search` intacto byte a byte. Assim o RF1 continua avaliado sobre a resposta agregada e a tela
+para de pagar pelo fornecedor mais lento. Primeira oferta na tela: de 3840 ms para 168 ms.
+
+Uma correção de vocabulário que vale registrar, porque eu pedi "socket": o que serve aqui é
+**SSE**, não WebSocket. O tráfego é todo de mão única — o servidor empurra, o cliente não fala
+nada durante a busca — e SSE é HTTP puro, reproduzível num `curl -N` e sem handshake nem
+biblioteca. WebSocket resolveria o mesmo problema com mais peças para manter.
+
+E esse pedido cobrou um preço que não estava previsto: mostrar a oferta cedo só vale se ela já
+for reservável, então a persistência teve que virar incremental (seção 6.1). Foi a mudança mais
+invasiva do projeto, e veio de uma decisão de produto, não de arquitetura.
+
+**2. A reserva como página, não como diálogo.** A IA implementou a reserva num `<dialog>` nativo,
+e a escolha era defensável — foco preso, `inert`, Escape e backdrop de graça, sem navegação.
+
+Discordei por UX. Reserva é o passo em que a pessoa para, lê e digita: merece espaço, respiração
+e um endereço próprio. Num diálogo não dá para recarregar no meio, abrir em outra aba, mandar o
+link ou voltar pelo botão do navegador — um diálogo é um estado da tela de busca, uma página é um
+lugar. Virou `/reservar/:quoteId`, com fluxo em três passos e o resumo da oferta fixo ao lado.
+
+Também cobrou preço: uma página precisa se sustentar sozinha, o que exigiu o `GET /quotes/:id`, e
+sair da busca passou a desmontar a tela, o que exigiu guardar a última busca fora do componente.
+Nenhum dos dois existia enquanto a reserva era um diálogo.
+
+**3. O cache não é bônus.** O enunciado lista cache como item bônus, e tratar bônus como opcional
+é o comportamento correto por padrão. Pedi que fosse implementado assim mesmo, porque neste
+desenho ele não é otimização: o rate limit do fornecedor B é de 5 req/s **por IP**, e como o mock
+roda em Docker sem `trust proxy` todas as instâncias dividem o mesmo balde. Sem cache, escalar
+horizontalmente **piora** a taxa de resultado completo. É a mitigação principal do problema
+descrito na pergunta 2, não um extra.
+
+**E onde a IA discordou de mim.** Na última sessão propus trocar o cache do Postgres por um `Map`
+em memória, com a justificativa de que bônus deve ser simples e de que em produção viraria Redis.
+O contra-argumento me convenceu e mantive o banco: a entrada de cache **é** a linha `Search`, não
+uma cópia dela. Com um `Map` existiriam duas representações da mesma busca — a do processo e as
+linhas de `Quote` — livres para divergir. O modo de falha é concreto: o expurgo de buscas antigas
+(que ainda não existe) apaga as linhas, o `Map` segue servindo os mesmos `quote.id`, e o `POST
+/orders` devolve 404 para uma oferta que a tela acabou de mostrar como reservável. Com uma cópia
+só, isso não pode acontecer.
 
 ---
 
 ## 4. Quanto tempo você demorou para concluir o desafio?
 
-Cerca de **4 horas** de trabalho efetivo, distribuídas aproximadamente assim:
+Três sessões, e o que entrou em cada uma:
 
-- ~40 min lendo o mock e o enunciado e levantando as armadilhas
-- ~20 min de decisões de arquitetura e plano
-- ~2h de implementação (API, testes, frontend)
-- ~1h de verificação contra os cenários adversos e correção dos dois bugs que apareceram
+| | O que foi feito |
+|---|---|
+| **1ª** | leitura do mock linha a linha, plano, API completa (RF1 e RF2), suítes de teste e a tela de busca |
+| **2ª** | fluxo de reserva com chave de idempotência, seletor de data próprio |
+| **3ª** | canal incremental por SSE, cache no cliente, reserva em página própria, máscara de documento, lista de reservas |
 
-<!-- TODO (Gabriel): ajustar se você continuar trabalhando depois desta sessão. -->
+O **escopo obrigatório fechou na primeira sessão**, em torno de 4 horas: os RF1–RF4, os testes
+que os provam e a tela com os estados de resultado parcial. Tudo o que veio depois é trabalho
+sobre o produto, não sobre o requisito — e boa parte dele saiu de olhar a tela funcionando e não
+gostar do que vi, que é a história da pergunta 3.
+
+<!-- TODO (Gabriel): confirme o total. Os commits marcam 04/08 19:52→22:57, 05/08 02:32 e
+     05/08 22:38, mas horário de commit não mede tempo de trabalho — só você sabe quanto
+     ficou de fato em cada uma. -->
 
 ---
 
-## 5. Como a tela mostra o resultado (e por que ela não mostra os erros)
+## 5. O cache das buscas (bônus)
+
+Chave `(origem, destino, data)`, TTL de **60 s**, e **só resultado `COMPLETE` entra**. Cache hit
+não toca em nenhum fornecedor, e a resposta diz `cached: true` com `cachedAt` — a tela mostra "em
+cache há 12 s · atualizar" em vez de fingir que o resultado é fresco.
+
+**Ele vive no Postgres, e a entrada de cache É a linha `Search`** — não uma cópia dela. Essa é a
+decisão que carrega o resto, e o motivo é específico deste desenho: as cotações são linhas de
+`Quote` que precisam continuar **reserváveis** depois de servidas do cache. Com um `Map` em
+memória existiriam duas representações da mesma busca, livres para divergir — o expurgo apaga as
+linhas, o `Map` segue servindo os mesmos ids, e o `POST /orders` devolve 404 para uma oferta que
+a tela acabou de mostrar. Com uma cópia só, não há como divergir.
+
+O ganho secundário é que o cache passa a ser **compartilhado entre instâncias** sem infra extra,
+o que importa porque o RF4 é avaliado com duas. Um cache em memória cairia para ~1/3 de acerto
+com três processos, justamente onde o rate limit compartilhado do fornecedor B mais dói.
+
+**Por que 60 s.** O catálogo do mock é determinístico, então tecnicamente horas seria "correto" —
+e é exatamente por isso que o TTL não pode ser escolhido pelo mock. Preço de milha muda no mundo
+real. Existe também uma invariante dura: `SEARCH_CACHE_TTL (60 s) << QUOTE_TTL (600 s)`. Se o
+cache vivesse mais que a cotação, serviria cotação expirada e todo `POST /orders` seguinte daria
+410.
+
+**Por que parcial não entra.** Congelar um parcial por 60 s esconderia a recuperação do
+fornecedor: o usuário continuaria vendo uma lista incompleta muito depois de o fornecedor ter
+voltado. Como só `COMPLETE` recebe `cacheExpiresAt`, a leitura só precisa filtrar por validade —
+não há risco de servir parcial congelado por descuido.
+
+**Single-flight** por cima: buscas idênticas e simultâneas dentro do mesmo processo compartilham
+uma Promise, cobrindo a janela entre o início da busca e a escrita no cache. É explicitamente por
+instância, e a limitação está nomeada na pergunta 2.
+
+Um acerto de cache aparece no log como `CACHE_HIT`. Antes só o caminho lento logava, e a pergunta
+"o cache está funcionando?" — a que se faz quando a conta de chamadas a fornecedor sobe — só
+tinha resposta indo ao banco.
+
+Nota de método, porque custou tempo: a prova de que o cache não toca fornecedor usa
+`stats.calls`, **nunca** `stats.ok`. Ao abortar por timeout o mock não é notificado (o `sleep`
+dele é `setTimeout` puro) e segue até o fim incrementando `ok` para uma resposta que nunca
+recebemos. `ok` mede o que o fornecedor fez; `calls` mede o que pedimos.
+
+---
+
+## 6. Como a tela mostra o resultado (e por que ela não mostra os erros)
 
 Três mudanças no fluxo de exibição, todas com o mesmo alvo: **o usuário deve ver o resultado,
 não o sistema.**
 
-### 5.1. Canal incremental — `GET /search/stream`
+### 6.1. Canal incremental — `GET /search/stream`
 
 A busca custa quase 5 s porque o B tem teto de 4,5 s. Só que o A costuma responder em ~400 ms e
 o C em ~1 s: numa resposta agregada, esses dados **existem há quatro segundos** antes de alguém
@@ -204,7 +305,7 @@ agora acontecem enquanto ainda se espera o B, em vez de somarem ao fim.
 O que degrada de propósito: um cache hit e uma busca que pega carona no single-flight fecham num
 `done` único, sem parcelas. Nos dois casos não há espera para dividir.
 
-### 5.2. Cache no cliente, revalidação e prefetch
+### 6.2. Cache no cliente, revalidação e prefetch
 
 - **Cache em memória** por `(origem, destino, data)`, TTL de 60 s espelhando o do servidor.
   Refazer uma busca recente pinta a lista anterior na hora e revalida por baixo — o skeleton
@@ -235,7 +336,7 @@ buscada, cada uma segurando uma resposta inteira que ninguém vai ler de novo.
 pergunta "o cache está funcionando?" — a que se faz quando a conta de chamadas a fornecedor
 sobe — só tinha resposta indo ao banco.
 
-### 5.3. A tela não fala de infraestrutura
+### 6.3. A tela não fala de infraestrutura
 
 A regra: **nada de `error.message` renderizado.** A tela escolhe o texto por `code`, a partir de
 um catálogo (`web/lib/mensagens.ts`); o detalhe técnico vai para o console e para um `data-erro`
@@ -266,7 +367,7 @@ falha veio rápida (< 2 s). Repetir depois de um timeout de 8 s transformaria a 
 já uma falha instantânea quase sempre passa na segunda. É barato porque o single-flight e o
 cache de 60 s da API absorvem a repetição. Falha passageira deixou de virar tela de erro.
 
-### 5.4. A reserva virou uma página, com fluxo em passos
+### 6.4. A reserva virou uma página, com fluxo em passos
 
 Era um `<dialog>` sobre a lista. Virou a rota `/reservar/:quoteId`, e o que a mudança compra
 além do espaço é que **a reserva ganhou um endereço**: dá para recarregar no meio, abrir em
@@ -340,7 +441,7 @@ Duas decisões dentro dele que valem justificar:
 digitando, mostrar quanto tempo o preço está garantido é o mínimo — e é o oposto de descobrir o
 prazo clicando em "Confirmar" e recebendo um 410.
 
-### 5.5. "Minhas reservas" sem ter login
+### 6.5. "Minhas reservas" sem ter login
 
 A pergunta que a página levanta antes de qualquer código: **de quem** são as reservas, num
 sistema sem autenticação? Só há uma resposta honesta — *as que este navegador fez* — e quem sabe
@@ -371,7 +472,7 @@ milhas" sem dizer para onde não é uma reserva, é um recibo de algo indetermin
 arranha o RF2 — origem, destino e data são fatos imutáveis da `Search`, então a resposta do
 replay continua idêntica à da criação.
 
-### 5.6. A lista ficou comparável, não só legível
+### 6.6. A lista ficou comparável, não só legível
 
 Cada card ganhou uma barra proporcional ao maior valor da lista e o delta contra a melhor oferta
 (`+2.500 vs. a melhor`). Uma coluna de números alinhados é legível; saber se 21.000 é *muito*
@@ -399,7 +500,12 @@ Cortes conscientes, seguindo a orientação do enunciado de que priorizar conta 
   tempo, tentativas, itens recebidos e mantidos), que é a parte difícil. Falta só emitir em
   JSON com um logger próprio.
 - **Expurgo das buscas antigas.** Em produção seria um job diário apagando `Search` além do
-  TTL, ou particionamento por data.
+  TTL, ou particionamento por data. Ficou mais relevante depois que a persistência virou
+  incremental: uma busca interrompida no meio agora deixa uma linha `Search` sem status final.
+  Ela nasce com `cacheExpiresAt` null e nunca é servida, então é lixo inerte e não resultado
+  errado — mas é lixo que ninguém recolhe. O expurgo teria que preservar `Search` com `Order`
+  pendurada, porque `Order.quote` é `RESTRICT`: um assento vendido não pode sumir por efeito
+  colateral de faxina.
 - **Assento bloqueado durante a reserva.** Hoje a cotação só fica indisponível quando a reserva
   commita; entre a escolha e o `POST /orders` ela segue reservável por outra pessoa, que recebe
   409 `QUOTE_ALREADY_BOOKED`. Perder a corrida no fim é pior do que não poder entrar nela, mas
