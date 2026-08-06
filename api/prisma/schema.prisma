@@ -150,9 +150,18 @@ model Order {
   /// sobre a mesma cotação são um conflito, não duas reservas.
   quoteId String @unique
 
-  passengerName     String  @db.VarChar(120)
+  passengerName String @db.VarChar(120)
+
+  /// SEM MÁSCARA — só dígitos no CPF, alfanumérico no passaporte.
+  /// A pontuação é da tela: guardá-la faria o mesmo documento existir em duas
+  /// grafias e obrigaria a normalizar a coluna inteira para procurar por CPF.
   passengerDocument String? @db.VarChar(40)
-  passengerEmail    String? @db.VarChar(160)
+
+  /// 'cpf' | 'passaporte'. Sem isto o valor acima é um número sem significado:
+  /// não dá para reaplicar a máscara na exibição nem para saber o que validar.
+  passengerDocumentType String? @db.VarChar(20)
+
+  passengerEmail String? @db.VarChar(160)
 
   /// Snapshot do preço no momento da reserva. A resposta de replay precisa ser
   /// idêntica à original, e derivá-la da linha de Quote acoplaria a resposta a

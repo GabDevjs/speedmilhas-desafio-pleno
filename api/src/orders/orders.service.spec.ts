@@ -26,12 +26,29 @@ describe('OrdersService — tratamento da violação de constraint', () => {
     supplierIndex: 0,
     expiresAt: new Date(Date.now() + 600_000),
     createdAt: new Date(),
+    // A busca vem junto da cotação em toda leitura do service: é dela que sai o
+    // trecho da reserva. Sem isto o mock não representa o que o Prisma devolve.
+    search: {
+      id: 'search-1',
+      origin: 'GRU',
+      destination: 'GIG',
+      departureDate: '2030-01-15',
+      status: 'COMPLETE',
+      elapsedMs: 0,
+      cacheExpiresAt: null,
+      createdAt: new Date(),
+    },
   };
 
   const pedido: CreateOrderRequest = {
     quoteId: 'quote-1',
     idempotencyKey: 'chave-1',
-    passenger: { name: 'Maria Silva', document: '12345678900', email: null },
+    passenger: {
+      name: 'Maria Silva',
+      document: '12345678900',
+      documentType: 'cpf',
+      email: null,
+    },
   };
 
   /** O erro que o Prisma levanta quando um índice único é violado. */
