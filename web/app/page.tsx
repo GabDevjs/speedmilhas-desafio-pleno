@@ -1,3 +1,5 @@
+import Link from 'next/link';
+
 import { SearchScreen } from '../components/search-screen';
 
 /**
@@ -13,11 +15,20 @@ import { SearchScreen } from '../components/search-screen';
 export default function Home() {
   return (
     <main className="mx-auto max-w-3xl px-5 py-10">
-      <header className="mb-6">
-        <h1 className="text-2xl font-semibold text-slate-900">Speed Milhas</h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Compare passagens em milhas de três fornecedores em uma busca só.
-        </p>
+      <header className="mb-6 flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold text-slate-900">Speed Milhas</h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Compare passagens em milhas de três fornecedores em uma busca só.
+          </p>
+        </div>
+
+        <Link
+          href="/reservas"
+          className="shrink-0 rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 transition-colors hover:bg-white"
+        >
+          Minhas reservas
+        </Link>
       </header>
 
       <SearchScreen />

@@ -1,8 +1,18 @@
-import { Body, Controller, HttpCode, HttpStatus, Post, Res } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Post,
+  Query,
+  Res,
+} from '@nestjs/common';
 import type { Response } from 'express';
 
 import { ZodValidationPipe } from '../common/http/zod-validation.pipe';
 import { createOrderSchema, type CreateOrderRequest } from './dto/create-order.schema';
+import { listOrdersSchema, type ListOrdersQuery } from './dto/list-orders.schema';
 import type { OrderResponse } from './order-response.mapper';
 import { OrdersService } from './orders.service';
 
@@ -32,5 +42,23 @@ export class OrdersController {
     response.setHeader('Idempotent-Replay', String(result.replay));
 
     return result.response;
+  }
+
+  /**
+   * `GET /orders?ids=a,b,c` — as reservas destes ids, e SÓ destas.
+   *
+   * Sem `ids`, devolve lista vazia. Não é descuido: sem autenticação, uma
+   * listagem sem filtro entregaria nome e documento de todos os passageiros a
+   * quem passasse por aqui. Exigir os ids faz do próprio id a credencial, e o
+   * caminho do descuido (esquecer o parâmetro) passa a ser o inofensivo.
+   *
+   * Quem sabe quais são "as minhas" é o navegador que as criou — ver
+   * `web/lib/reservas.ts`.
+   */
+  @Get()
+  async list(
+    @Query(new ZodValidationPipe(listOrdersSchema)) query: ListOrdersQuery,
+  ): Promise<{ orders: OrderResponse[] }> {
+    return { orders: await this.ordersService.findManyByIds(query.ids) };
   }
 }
