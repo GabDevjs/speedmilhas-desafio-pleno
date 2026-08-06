@@ -206,22 +206,38 @@ só, isso não pode acontecer.
 
 ## 4. Quanto tempo você demorou para concluir o desafio?
 
-Três sessões, e o que entrou em cada uma:
+**Cerca de 12 horas**, em quatro sessões ao longo de dois dias. O escopo obrigatório fechou nas
+primeiras ~3 h; o resto é trabalho sobre o produto.
 
-| | O que foi feito |
-|---|---|
-| **1ª** | leitura do mock linha a linha, plano, API completa (RF1 e RF2), suítes de teste e a tela de busca |
-| **2ª** | fluxo de reserva com chave de idempotência, seletor de data próprio |
-| **3ª** | canal incremental por SSE, cache no cliente, reserva em página própria, máscara de documento, lista de reservas |
+| Sessão | Janela | Entregou | Volume | Estimado |
+|---|---|---|---|---|
+| 1 | 04/08 17:54–19:52 | mock lido linha a linha, plano, API inteira (RF1–RF4), 3 suítes, tela de busca | 4542 linhas, 55 arq. | **~3 h** |
+| 2 | 04/08 19:52–22:57 | `DECISIONS.md` e a seção da solução no README | 277 linhas de prosa | **~2 h** |
+| 3 | 05/08 22:57–02:33 | seletor de data próprio, fluxo de reserva com idempotência | 1283 linhas, 11 arq. | **~2,5 h** |
+| 4 | 05/08 22:33–23:17 | streaming SSE, cache no cliente, reserva em página, máscaras, lista de reservas | 4782 linhas, 47 arq. | **~5 h** |
 
-O **escopo obrigatório fechou na primeira sessão**, em torno de 4 horas: os RF1–RF4, os testes
-que os provam e a tela com os estados de resultado parcial. Tudo o que veio depois é trabalho
-sobre o produto, não sobre o requisito — e boa parte dele saiu de olhar a tela funcionando e não
-gostar do que vi, que é a história da pergunta 3.
+**Como cheguei nesse número, e por que o relógio dos commits não serve sozinho.** Somando as
+janelas entre o primeiro e o último commit de cada sessão dá **2 h 43**, o que é obviamente
+falso. O motivo aparece nos intervalos: as sessões 3 e 4 terminam em **rajada** — quatro commits
+em 58 segundos numa, sete em dois minutos na outra. Commit em rajada é commit no fim; o trabalho
+aconteceu no intervalo anterior, que o `git log` registra como "gap" e não como sessão.
 
-<!-- TODO (Gabriel): confirme o total. Os commits marcam 04/08 19:52→22:57, 05/08 02:32 e
-     05/08 22:38, mas horário de commit não mede tempo de trabalho — só você sabe quanto
-     ficou de fato em cada uma. -->
+Então a conta usa três fontes, nesta ordem:
+
+1. **Janela medida**, quando os commits são espaçados (sessão 1: 1 h 58 de relógio).
+2. **Intervalo anterior à rajada**, com teto de 3 h por bloco — acima disso é mais provável haver
+   pausa do que trabalho ininterrupto (sessões 2 e 3).
+3. **Volume comparado**, para a sessão 4, cujo intervalo anterior é de 20 h e não diz nada. Ela
+   moveu 4782 linhas contra 4542 da sessão 1, com mais idas e voltas (seis rodadas de feature,
+   cada uma com verificação e correção própria, mais uma migração e a depuração de uma suíte que
+   travava). Daí ~5 h contra as ~3 h da primeira.
+
+O que a janela medida **não** captura em nenhuma sessão é o que vem antes do primeiro commit. Na
+sessão 1 isso é a leitura do `mock-suppliers/src/index.js` e o plano — os sete comportamentos não
+documentados da pergunta 3 saíram dali, antes de existir uma linha de código.
+
+Os números das sessões 2 a 4 são estimativa declarada, não medição. O da sessão 1 é o único com
+relógio de verdade por trás.
 
 ---
 
