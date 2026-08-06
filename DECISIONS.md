@@ -39,9 +39,10 @@ O A é o único que tenta duas vezes, porque é o único sem rate limit.
 **Alternativas descartadas.** Retry com backoff no B: não cabe no orçamento e alimenta o rate
 limit. Circuit breaker: resolveria o custo de bater num fornecedor sabidamente fora, mas com um
 único cliente e 6 s de teto o ganho é pequeno perto do estado extra — o cache acabou cobrindo o
-mesmo problema por outro caminho. Streaming/SSE mandando cada fornecedor conforme chega: é a
-melhor resposta de produto para esse tipo de latência, mas muda o contrato do RF1, que pede uma
-resposta agregada.
+mesmo problema por outro caminho.
+
+**Streaming/SSE eu descartei e depois voltei atrás** — como endpoint *aditivo*, não como
+substituto. Ver a seção 5.
 
 Uma nota que vale para quem for medir: **abortar não cancela nada no mock** — o `sleep` dele é
 um `setTimeout` puro, sem tratamento de desconexão. Ele termina e incrementa `stats.ok` para
@@ -163,6 +164,224 @@ Cerca de **4 horas** de trabalho efetivo, distribuídas aproximadamente assim:
 - ~1h de verificação contra os cenários adversos e correção dos dois bugs que apareceram
 
 <!-- TODO (Gabriel): ajustar se você continuar trabalhando depois desta sessão. -->
+
+---
+
+## 5. Como a tela mostra o resultado (e por que ela não mostra os erros)
+
+Três mudanças no fluxo de exibição, todas com o mesmo alvo: **o usuário deve ver o resultado,
+não o sistema.**
+
+### 5.1. Canal incremental — `GET /search/stream`
+
+A busca custa quase 5 s porque o B tem teto de 4,5 s. Só que o A costuma responder em ~400 ms e
+o C em ~1 s: numa resposta agregada, esses dados **existem há quatro segundos** antes de alguém
+poder vê-los.
+
+Medido nesta máquina, cache frio:
+
+| | primeira oferta na tela |
+|---|---|
+| `POST /search` | 3840 ms |
+| `GET /search/stream` | **168 ms** |
+
+O endpoint é **aditivo**: o `POST /search` não mudou um byte, porque o RF1 é avaliado sobre a
+resposta agregada e trocá-la por preferência de tela seria trocar requisito por gosto. Os dois
+caminhos compartilham o mesmo `SearchService` — não há lógica duplicada para divergir. Um teste
+garante que as ofertas emitidas em parcelas são exatamente as do envelope final.
+
+**A persistência precisou virar incremental por causa disso.** Antes, `persist()` rodava uma vez
+depois do `Promise.all`. Como os ids de `Quote` são nossos (`randomUUID`), dava para emitir a
+oferta assim que o fornecedor respondesse — mas mostrar uma oferta que ainda não está no banco
+abriria uma janela de até 4,6 s em que "Reservar" devolveria 404. Agora a gravação acontece em
+três momentos: a linha `Search` antes dos fornecedores, as cotações de cada fornecedor conforme
+ele responde, e o status final no fim. Quando o cliente vê a oferta, ela já é reservável — e há
+um teste que reserva no meio da busca e prova pelo relógio que fechou antes do `done`.
+
+Efeito colateral bem-vindo: o `POST /search` ficou **mais rápido**, porque os inserts de A e C
+agora acontecem enquanto ainda se espera o B, em vez de somarem ao fim.
+
+O que degrada de propósito: um cache hit e uma busca que pega carona no single-flight fecham num
+`done` único, sem parcelas. Nos dois casos não há espera para dividir.
+
+### 5.2. Cache no cliente, revalidação e prefetch
+
+- **Cache em memória** por `(origem, destino, data)`, TTL de 60 s espelhando o do servidor.
+  Refazer uma busca recente pinta a lista anterior na hora e revalida por baixo — o skeleton
+  saiu do caminho de repetição, que é o mais frequente.
+- **Prefetch** 700 ms depois de o formulário assentar, uma vez por combinação. O intervalo não é
+  enfeite: o rate limit do B é de 5 req/s por IP e é o mesmo balde da busca de verdade.
+- **`expiresAt` deixou de ser ignorado.** A cotação vive 600 s; um minuto antes do prazo a busca
+  se refaz sozinha por baixo da lista. Sem isso, quem deixasse a aba aberta descobriria o prazo
+  clicando em "Reservar" e tomando um 410.
+
+**O cache do cliente guarda parcial; o do servidor, não — e a diferença é o ponto.** No servidor
+o cache é *terminal*: o que entra vira resposta final por 60 s, e congelar um parcial esconderia
+a recuperação do fornecedor. No cliente ele é só *pintura imediata* enquanto a busca de verdade
+corre por baixo — quem lê de lá sempre revalida.
+
+Isso vale enquanto todas as portas de leitura revalidarem, e uma delas não revalidava: a
+restauração ao voltar da página de reserva promovia o cache a estado final direto. Bastava
+reservar com o fornecedor B fora e voltar para ficar preso na lista incompleta por 60 s — exatamente
+a falha que a regra do servidor existe para evitar, reintroduzida um andar acima. Agora um
+`partial` restaurado dispara revalidação silenciosa na montagem: a lista continua na tela, a
+busca se refaz por baixo dela.
+
+O cache do cliente também ganhou teto de 20 entradas. A expiração ali é preguiçosa — só acontece
+na leitura da própria chave — então sem o teto uma sessão longa acumularia toda combinação já
+buscada, cada uma segurando uma resposta inteira que ninguém vai ler de novo.
+
+**Um acerto de cache agora aparece no log** (`CACHE_HIT`). Antes só o caminho lento logava, e a
+pergunta "o cache está funcionando?" — a que se faz quando a conta de chamadas a fornecedor
+sobe — só tinha resposta indo ao banco.
+
+### 5.3. A tela não fala de infraestrutura
+
+A regra: **nada de `error.message` renderizado.** A tela escolhe o texto por `code`, a partir de
+um catálogo (`web/lib/mensagens.ts`); o detalhe técnico vai para o console e para um `data-erro`
+no DOM. Continua depurável, deixa de ser visível. Isso fechou quatro vazamentos reais — a URL da
+API numa instrução de dev, as mensagens de validação do zod concatenadas com `;`, o `??
+supplier.status` caindo em enum inglês (`timeout`, `rate_limited`), e o `default` do diálogo de
+reserva.
+
+**Os chips de fornecedor e o banner de parcialidade saíram.** Diziam "Fornecedor B · falhou"
+embaixo de toda lista — informação verdadeira, acionável por ninguém. Onde havia um bloco âmbar
+com ⚠️ nomeando quem caiu, agora há uma linha: *"Pode haver mais opções para esta data. Buscar
+de novo."* Diz o que fazer, cala de quem foi a culpa.
+
+A garantia disso é **estrutural, não editorial**: o evento `progresso` do SSE carrega
+`{ concluidos, total }` e mais nada — sem código, sem status, sem mensagem. O cliente não pode
+exibir a falha porque nunca a recebe. Um teste assere que nenhum evento anterior ao `done`
+contém vocabulário de fornecedor.
+
+**Duas telas viraram uma.** Antes: "os três fornecedores caíram" (503) e "a nossa API caiu"
+(rede), com textos e cores distintos. A distinção é real — e descreve a *nossa* infraestrutura.
+Para quem está comprando passagem as duas significam "não há ofertas agora" e pedem a mesma
+ação. Ela sobrevive no `data-erro` e no console. **Isto reverte uma decisão que eu mesmo tinha
+documentado como deliberada**, e reverto porque o critério mudou: a pergunta não é "as causas
+são diferentes?" (são), é "o usuário faz algo diferente por causa disso?" (não).
+
+Antes de chegar nessa tela, a busca **tenta de novo sozinha uma vez**, após 400 ms — mas só se a
+falha veio rápida (< 2 s). Repetir depois de um timeout de 8 s transformaria a espera em 16;
+já uma falha instantânea quase sempre passa na segunda. É barato porque o single-flight e o
+cache de 60 s da API absorvem a repetição. Falha passageira deixou de virar tela de erro.
+
+### 5.4. A reserva virou uma página, com fluxo em passos
+
+Era um `<dialog>` sobre a lista. Virou a rota `/reservar/:quoteId`, e o que a mudança compra
+além do espaço é que **a reserva ganhou um endereço**: dá para recarregar no meio, abrir em
+outra aba, voltar pelo botão do navegador. Um diálogo é um estado da tela de busca; uma página
+é um lugar.
+
+Isso obrigou dois ajustes que o diálogo escondia:
+
+- **`GET /quotes/:id`** (novo). Uma página precisa se sustentar sem depender do que estava na
+  memória do navegador. Devolve a cotação, a rota/data da busca que a gerou, e um campo
+  `availability` (`available` | `expired` | `not_bookable` | `already_booked`) — as mesmas
+  recusas do `POST /orders`, só que consultáveis **antes** de tentar, para a página não oferecer
+  um botão que já sabe que vai falhar. Expiração e "já reservada" **não** viram erro HTTP: a
+  página quer exibir a oferta de qualquer jeito, inclusive para explicar por que não dá para
+  reservá-la. O `POST /orders` continua sendo a autoridade — entre carregar e clicar, alguém
+  pode ter tomado o assento.
+- **`web/lib/sessao.ts`**. Com o diálogo, a tela de busca nunca desmontava. Agora sai e volta:
+  sem guardar a última busca e as reservas feitas fora do componente, o usuário voltaria da
+  reserva para um formulário em branco — depois de ter esperado a busca inteira.
+
+O fluxo tem três passos (**Passageiro → Revisão → Confirmação**), com o resumo da oferta numa
+coluna fixa ao lado, visível o tempo todo: quem está digitando o nome precisa poder conferir o
+que está comprando sem voltar. Os passos já concluídos são botões — voltar e corrigir o nome é
+o motivo mais provável de alguém olhar para a trilha. Os passos à frente não são clicáveis:
+pular a revisão não é atalho, é confirmar sem revisar.
+
+**A chave de idempotência ficou mais exercitada, não menos.** O fluxo em passos torna comum o
+caso que antes era raro: voltar e corrigir o nome. Como a chave é indexada pela *assinatura* do
+payload, o pedido corrigido ganha chave nova em vez de tomar um 409 `IDEMPOTENCY_KEY_CONFLICT`
+— que seria a resposta certa da API para a pergunta errada.
+
+**O botão "Reservar" virou `<Link>`.** Reservar é navegação, não ação. De graça: prefetch da
+rota, abrir em nova aba, copiar endereço, e o anúncio correto no leitor de tela. Quando a oferta
+não é reservável vira `<span aria-disabled>` — link desabilitado não existe, e um `<a>` sem
+`href` sumiria da ordem de tabulação em vez de aparecer como indisponível.
+
+**Documento com tipo e máscara — e a máscara nunca chega ao banco.** O passo do passageiro tem
+um seletor CPF/Passaporte que troca a máscara do campo. A regra que atravessa a implementação:
+*a máscara é da tela, o dado é limpo.* `123.456.789-01` vira `12345678901` antes de sair do
+cliente, **e é normalizado de novo no schema do `POST /orders`** — a API não pode confiar que o
+cliente limpou, senão um `curl` grava a pontuação e o mesmo CPF passa a existir em duas grafias
+numa coluna que ninguém consegue mais pesquisar sem tratar linha a linha.
+
+Isso conecta com o RF2 de um jeito que não é óbvio: como o `requestHash` é calculado **sobre o
+valor já normalizado**, mandar `111.444.777-35` e depois `11144477735` é o *mesmo* pedido. Sem
+normalizar antes de hashear, a repetição legítima viraria `409 IDEMPOTENCY_KEY_CONFLICT`.
+Verificado ponta a ponta: o banco guarda `11144477735 | cpf` e o reenvio sem máscara volta com
+`Idempotent-Replay: true`.
+
+O tipo virou coluna (`passengerDocumentType`, migração aditiva e nullable). Sem ele o valor
+limpo é uma sequência sem significado: não dá para remascarar na exibição nem para saber o que
+validar. É o que permite a confirmação exibir `111.444.777-35` a partir do que voltou do banco,
+e o que faria uma futura tela de histórico funcionar sem gambiarra.
+
+`web/lib/mascaras.ts` é a função base pedida: um motor dirigido por padrão (`#` dígito, `A`
+letra, `*` alfanumérico, o resto literal) mais um registro de tipos. Incluir RG ou CNH é
+acrescentar uma entrada, não escrever outro formatador — `aplicarMascara('12345678',
+'##/##/####')` devolve `12/34/5678` sem saber o que é um documento.
+
+Duas decisões dentro dele que valem justificar:
+
+- **CPF valida dígito verificador.** Sem isso a máscara é enfeite: o campo aceitaria
+  `111.111.111-11` com toda a pontuação no lugar. Um CPF errado numa passagem só aparece no
+  balcão de embarque.
+- **Passaporte NÃO ganha máscara posicional.** O brasileiro é `AA######`, mas o americano tem 9
+  dígitos e o português tem outra ordem. Um padrão rígido recusaria cliente com documento
+  estrangeiro — e recusar cliente para deixar o campo bonito é o pior negócio possível. O que
+  resta ainda é máscara: 9 posições, só alfanumérico, maiúsculas.
+
+**A contagem regressiva finalmente usa o `expiresAt`.** Numa página onde a pessoa fica parada
+digitando, mostrar quanto tempo o preço está garantido é o mínimo — e é o oposto de descobrir o
+prazo clicando em "Confirmar" e recebendo um 410.
+
+### 5.5. "Minhas reservas" sem ter login
+
+A pergunta que a página levanta antes de qualquer código: **de quem** são as reservas, num
+sistema sem autenticação? Só há uma resposta honesta — *as que este navegador fez* — e quem sabe
+isso é o cliente, não o servidor.
+
+Daí a forma do endpoint: **`GET /orders?ids=a,b,c`, e sem `ids` a resposta é lista vazia.** Não
+existe listagem sem filtro. Uma entregaria nome e documento de todo passageiro a quem passasse
+pela URL; exigir os ids faz do próprio id a credencial. E o default é invertido de propósito: o
+padrão de listagem é "sem filtro = tudo", mas aqui o filtro **é** a autorização, então esquecê-lo
+não pode significar "me dê tudo". O caminho do descuido tem que ser o inofensivo — e há um teste
+que semeia reservas, chama `GET /orders` sem parâmetro e exige `[]`.
+
+Isso é **URL-capacidade, não autorização**: quem tem o id vê a reserva. Para um desafio sem login
+é a fronteira honesta; em produção o filtro passaria a ser o dono da sessão, e o `?ids=` viraria
+no máximo um refinamento. Registro isso como limitação assumida, não como solução.
+
+**Os ids ficam em `localStorage`, e isso contradiz `sessao.ts` de propósito.** Lá a última busca
+vive só em memória, e morrer no recarregamento é a feature — cotação de preço envelhece. Uma
+reserva confirmada é um fato: não envelhece, e perdê-la num F5 seria apagar a única trilha que a
+pessoa tem para reencontrá-la. Naturezas diferentes, tempos de vida diferentes.
+
+Só os **ids** ficam locais; os dados vêm sempre da API. Um id salvo que o banco já não conhece é
+tratado como normal e contado ("uma reserva antiga não está mais disponível"), nunca como erro —
+o registro local é trilha, não fonte da verdade.
+
+**`OrderResponse` ganhou `trecho`.** A falta só ficou óbvia com a lista na frente: "GOL · 18.500
+milhas" sem dizer para onde não é uma reserva, é um recibo de algo indeterminado. Incluir não
+arranha o RF2 — origem, destino e data são fatos imutáveis da `Search`, então a resposta do
+replay continua idêntica à da criação.
+
+### 5.6. A lista ficou comparável, não só legível
+
+Cada card ganhou uma barra proporcional ao maior valor da lista e o delta contra a melhor oferta
+(`+2.500 vs. a melhor`). Uma coluna de números alinhados é legível; saber se 21.000 é *muito*
+pior que 18.500 exigia fazer a conta. A barra parte do zero — esticar a escala para exagerar as
+diferenças deixaria a comparação mais "clara" e mentiria sobre a proporção.
+
+A barra de progresso da busca combina duas medidas reais e nunca inventa uma terceira:
+`concluidos / total`, que salta quando um parceiro entrega, e o tempo decorrido contra o teto de
+6 s, que faz a barra andar entre uma entrega e outra. Ela não passa de 95% enquanto houver algo
+por chegar.
 
 ---
 

@@ -49,11 +49,12 @@ cd web && npm install && npm run dev                                   # :3001
 cd api && npm test
 ```
 
-**38 testes, 6 suítes.** Precisam do Docker de pé (banco e mock), exceto os de normalização,
+**64 testes, 10 suítes.** Precisam do Docker de pé (banco e mock), exceto os de normalização,
 que são puros e rodam sem nada:
 
 ```bash
 npm test -- normalize        # as 3 sujeiras do fornecedor C, duplicatas, mapa IATA
+npm test -- create-order     # a máscara do documento morre na borda da API
 ```
 
 | Suíte | O que prova |
@@ -61,8 +62,12 @@ npm test -- normalize        # as 3 sujeiras do fornecedor C, duplicatas, mapa I
 | `test/orders-idempotency.e2e-spec.ts` | **RF4** — duas instâncias reais, corrida de verdade |
 | `test/search-partial.e2e-spec.ts` | teto de 6 s com o B em 8 s, resultado parcial, 503, as 3 sujeiras |
 | `test/search-cache.e2e-spec.ts` | cache sem tocar fornecedor, parcial não cacheado |
+| `test/search-stream.e2e-spec.ts` | canal incremental: oferta emitida no meio da busca **já é reservável** |
+| `test/quote-detail.e2e-spec.ts` | a cotação sozinha e seus estados, para a página de reserva |
+| `test/orders-list.e2e-spec.ts` | `GET /orders` **sem `ids` não lista nada** — o filtro é a autorização |
 | `src/suppliers/normalize.spec.ts` | normalização e coerção (puro, sem I/O) |
 | `src/orders/orders.service.spec.ts` | o ramo P2002, de forma determinística |
+| `src/orders/dto/create-order.schema.spec.ts` | normalização do documento na borda (puro, sem I/O) |
 
 O Jest roda com `maxWorkers: 1` de propósito: o mock só tem `/admin/reset` **global**, então
 arquivos em paralelo se sabotariam — e ainda dividiriam o rate limit de 5 req/s do fornecedor B.
@@ -73,12 +78,15 @@ Com a API e o web de pé, use os endpoints `/admin` do mock e observe a tela:
 
 ```bash
 # resultado parcial: o B estoura o teto de 6s
+# -> a lista aparece igual, com a linha "Pode haver mais opções para esta data"
+#    e nenhuma menção a qual parceiro caiu
 curl -X POST http://localhost:4000/admin/force-slow/supplier-b
 
-# a oferta mais barata vem sem taxa -> aparece como "taxa a confirmar", não reservável
+# a oferta mais barata vem sem taxa -> aparece como "taxa não informada", não reservável
 curl -X POST "http://localhost:4000/admin/force-dirty/supplier-c?mode=null"
 
-# ninguém responde -> 503 com o motivo de cada fornecedor
+# ninguém responde -> a tela tenta de novo sozinha antes de mostrar qualquer coisa,
+# e o que aparece é neutro: "Nenhuma oferta disponível agora"
 for s in a b c; do curl -X POST http://localhost:4000/admin/force-fail/supplier-$s; done
 
 curl -X POST http://localhost:4000/admin/reset
@@ -94,11 +102,14 @@ curl -X POST http://localhost:4000/admin/reset
 | `api/src/orders/orders.service.ts` | idempotência: INSERT-primeiro + P2002 tratado |
 | `api/prisma/schema.prisma` | `idempotencyKey @unique` — a garantia inteira do RF2 |
 | `web/components/search-screen.tsx` | os estados de UI, incluindo os três "além de loading/erro/sucesso" |
-| `web/components/booking-dialog.tsx` | o `idempotencyKey` pelo lado do cliente — quando reusar e quando trocar |
+| `web/components/booking-flow.tsx` | a reserva em passos e o `idempotencyKey` do lado do cliente — quando reusar e quando trocar |
+| `web/lib/mensagens.ts` | por que a tela nunca renderiza `error.message` |
+| `web/lib/mascaras.ts` | a função base de máscara e o registro de tipos de documento |
+| `web/lib/reservas.ts` | por que "minhas reservas" mora no cliente, e não no servidor |
 
 ## Endpoints
 
-`POST /search` · `POST /orders` · `GET /health`
+`POST /search` · `GET /search/stream` · `GET /quotes/:id` · `POST /orders` · `GET /orders?ids=` · `GET /health`
 
 O `/search` responde **200** sempre que ao menos um fornecedor respondeu (inclusive parcial) e
 **503** quando nenhum respondeu — mas com o mesmo envelope no corpo, para o front continuar
@@ -116,26 +127,50 @@ sabendo *quem* falhou.
 }
 ```
 
+O `GET /search/stream?origin=GRU&destination=GIG&date=…` é **aditivo**: entrega o mesmo
+resultado em parcelas (SSE) e fecha com o envelope idêntico ao do POST. Reproduza com
+`curl -N`. A primeira oferta chega em ~170 ms em vez de ~3,8 s — ver a seção 5 do `DECISIONS.md`.
+
+```
+event: ofertas     data: { "quotes": [ … ] }        ← já persistidas, já reserváveis
+event: progresso   data: { "concluidos": 1, "total": 3 }
+event: done        data: { …SearchResponse completo… }
+```
+
+O `GET /quotes/:id` devolve uma cotação sozinha, com a rota/data da busca que a gerou e um
+`availability` (`available` | `expired` | `not_bookable` | `already_booked`). É o que permite à
+página `/reservar/:quoteId` se sustentar sem depender da memória do navegador — recarregar a aba
+ou colar o link funciona. Expirada e já reservada vêm **200**, não erro: a página quer mostrar a
+oferta inclusive para explicar por que não dá para reservá-la.
+
 O `/orders` recebe `{ quoteId, passageiro, idempotencyKey }` e responde **201 nos dois
 caminhos** — criação e repetição — porque status faz parte da resposta e o requisito é que as
 duas requisições concorrentes recebam a mesma. A distinção vai no header `Idempotent-Replay`.
 Os quatro erros possíveis têm `code` estável: `QUOTE_NOT_FOUND` (404), `QUOTE_EXPIRED` (410),
 `QUOTE_NOT_BOOKABLE` (422), `QUOTE_ALREADY_BOOKED` e `IDEMPOTENCY_KEY_CONFLICT` (409).
 
+O `GET /orders?ids=a,b,c` devolve as reservas desses ids — e **sem `ids` devolve lista vazia, não
+todas**. Não há login, então "as minhas reservas" significa "as que este navegador criou", e quem
+guarda essa lista é o cliente (`web/lib/reservas.ts`, em localStorage). Uma listagem sem filtro
+entregaria nome e documento de todo passageiro; exigir os ids faz do próprio id a credencial. É
+URL-capacidade, não autorização — em produção o filtro seria o dono da sessão.
+
 ## O fluxo na tela
 
 ```
-origem + destino + data  →  POST /search  →  lista (completa ou parcial)
-                                                      ↓
-                                          escolher uma oferta
-                                                      ↓
-                                        dados do passageiro
-                                                      ↓
-                                              POST /orders
+  /                                    /reservar/:quoteId
+  ─────────────────────────────         ────────────────────────────────────
+  origem + destino + data               ① Passageiro
+        ↓                                     ↓
+  GET /search/stream                    ② Revisão   ← GET /quotes/:id
+  (cai para POST /search                      ↓        diz se dá para reservar
+   se o stream falhar)                  ③ Confirmação ← POST /orders
+        ↓
+  ofertas aparecem conforme chegam ──[Reservar]──▶
 ```
 
-Reservar só existe a partir de um resultado: a oferta selecionada **é** o estado de abertura do
-diálogo, então não há caminho para o `/orders` sem uma busca antes.
+A reserva tem endereço próprio: recarregar no meio, abrir em outra aba ou voltar pelo botão do
+navegador funcionam. Voltar para `/` recupera a última busca sem refazê-la.
 
 A chave de idempotência é criada uma vez por tentativa e reenviada em toda repetição do mesmo
 pedido — dois cliques ou duas instâncias produzem uma reserva só. O detalhe que não é óbvio:
