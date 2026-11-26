@@ -43,6 +43,17 @@ cd web && npm install && npm run dev                                   # :3001
 > `api/.env` (e `NEXT_PUBLIC_API_URL` no `web/.env` para casar). Os `.env.example` mantêm os
 > defaults do enunciado.
 
+## Capturas da interface
+
+Frontend Next.js real, compilado e executado localmente. As respostas da API
+foram simuladas no navegador para exercitar a busca parcial, a oferta sem taxa
+e o formulário de reserva. Preços, milhas, disponibilidade e tempo de busca
+abaixo são fictícios; nenhuma API externa foi consultada e nenhuma reserva foi enviada.
+
+![Busca parcial e tratamento de oferta sem taxa](docs/screenshots/search.png)
+
+![Formulário de reserva com cotação de exemplo](docs/screenshots/booking.png)
+
 ## Testes
 
 ```bash
